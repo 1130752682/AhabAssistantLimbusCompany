@@ -42,11 +42,14 @@ Logger()
 # 获取管理员权限
 import pyuac
 
+from app.control_api import extract_control_cli_options, should_require_admin, start_control_api
 from app.language_manager import LanguageManager
 from app.my_app import MainWindow
 from module.config import cfg
 
-if not pyuac.isUserAdmin():
+_APP_ARGS, _CONTROL_API_PORT = extract_control_cli_options(sys.argv[1:])
+
+if should_require_admin(sys.argv[1:], bool(getattr(cfg, "simulator", False))) and not pyuac.isUserAdmin():
     try:
         pyuac.runAsAdmin(False)
         sys.exit(0)
@@ -102,7 +105,7 @@ if __name__ == "__main__":
     APP_PORT = 62333
 
     # 1. 尝试发送参数给已有实例
-    if send_args_to_existing_instance(APP_PORT, sys.argv[1:]):
+    if send_args_to_existing_instance(APP_PORT, _APP_ARGS):
         sys.exit(0)
 
     # 2. 如果发送失败，说明是第一个实例，开始初始化
@@ -116,7 +119,12 @@ if __name__ == "__main__":
     app.setAttribute(Qt.AA_DontCreateNativeWidgetSiblings)
 
     # 创建主窗口
-    ui = MainWindow(sys.argv)
+    ui = MainWindow([sys.argv[0], *_APP_ARGS])
+
+    # 启动本机回环控制 API（可通过 --no-control-api 或 AALC_CONTROL_API=0 关闭）
+    control_server = start_control_api(ui, port=_CONTROL_API_PORT) if _CONTROL_API_PORT else None
+    if control_server is not None:
+        app.aboutToQuit.connect(control_server.stop)
 
     # 3. 设置参数监听信号
     signaler = ArgumentSignaler()
