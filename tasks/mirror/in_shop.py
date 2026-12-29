@@ -15,6 +15,8 @@ from utils.image_utils import ImageUtils
 
 # 1440p 基准下的商店商品货架 ROI（排除右侧非商品 UI 边缘，兼容普通/超级商店）
 SHOP_SHELF_ROI_1440 = (0, 300, 2350, 1300)
+# 1440p 基准下的右侧纯商品卡片区 ROI（剔除左侧静态菜单背景，用于检测普通刷新画面变化）
+SHOP_REFRESH_DIFF_ROI_1440 = (1180, 360, 2320, 1080)
 # 1440p 基准下的持有饰品网格 ROI（x1=0, y1=0 保证单目标 find_image_element 无坐标偏移）
 OWNED_GIFT_LIST_ROI_1440 = (0, 0, 2300, 1250)
 
@@ -39,12 +41,28 @@ def _capture_roi_array(roi: tuple[int, int, int, int]) -> np.ndarray | None:
         return None
 
 
-def _has_frame_changed(before: np.ndarray | None, after: np.ndarray | None, threshold: float = 3.0) -> bool:
-    """判断刷新前后货架区域像素是否产生实质变化。无法比对时保守视为已变化。"""
+def _compute_frame_diff(before: np.ndarray | None, after: np.ndarray | None) -> tuple[float, float] | None:
+    """计算两帧 ROI 的 (平均绝对像素差, 显著变化像素占比[diff>=15])。"""
     if before is None or after is None or before.shape != after.shape or before.size == 0:
-        return True
+        return None
     diff = np.abs(after.astype(np.int16) - before.astype(np.int16))
-    return float(np.mean(diff)) >= threshold
+    mean_diff = float(np.mean(diff))
+    changed_ratio = float(np.mean(diff >= 15))
+    return mean_diff, changed_ratio
+
+
+def _has_frame_changed(
+    before: np.ndarray | None,
+    after: np.ndarray | None,
+    mean_threshold: float = 1.5,
+    changed_ratio_threshold: float = 0.015,
+) -> bool:
+    """判断刷新前后货架商品区是否产生实质变化。无法比对时保守视为已变化。"""
+    metrics = _compute_frame_diff(before, after)
+    if metrics is None:
+        return True
+    mean_diff, changed_ratio = metrics
+    return mean_diff >= mean_threshold or changed_ratio >= changed_ratio_threshold
 
 
 class Shop:
@@ -180,6 +198,7 @@ class Shop:
         normal_refresh_count = 0
         bought_system_counts: dict[str, int] = {}
         shelf_roi = _scale_roi(SHOP_SHELF_ROI_1440)
+        refresh_diff_roi = _scale_roi(SHOP_REFRESH_DIFF_ROI_1440)
 
         def _try_keyword_refresh(max_open_attempts: int = 3) -> bool:
             """打开关键词刷新弹窗并确认生效；弹窗多次未打开返回 False。"""
@@ -226,13 +245,13 @@ class Shop:
             sleep(2.5)
             return True
 
-        def _try_normal_refresh(max_attempts: int = 3) -> bool:
-            """点击普通刷新并校验货架画面确有变化；多次无变化返回 False。"""
+        def _try_normal_refresh(before_money: int, max_attempts: int = 3) -> bool:
+            """点击普通刷新并校验货架商品区变化或经费减少；多次无变化返回 False。"""
             auto.mouse_click_blank(times=3)
             sleep(0.35)
             while auto.take_screenshot() is None:
                 continue
-            before_shelf = _capture_roi_array(shelf_roi)
+            before_shelf = _capture_roi_array(refresh_diff_roi)
             for attempt in range(max_attempts):
                 if not auto.click_element(
                     "mirror/shop/refresh_assets.png",
@@ -244,8 +263,19 @@ class Shop:
                     raise self.RestartGame()
                 while auto.take_screenshot() is None:
                     continue
-                after_shelf = _capture_roi_array(shelf_roi)
-                if _has_frame_changed(before_shelf, after_shelf):
+                after_shelf = _capture_roi_array(refresh_diff_roi)
+                metrics = _compute_frame_diff(before_shelf, after_shelf)
+                frame_changed = _has_frame_changed(before_shelf, after_shelf)
+                if metrics is not None:
+                    log.debug(
+                        f"普通刷新变化检测: mean_diff={metrics[0]:.2f}, changed_ratio={metrics[1]:.3f}"
+                    )
+                if frame_changed:
+                    sleep(0.5)
+                    return True
+                after_money = self._get_cost()
+                if before_money >= 0 and 0 <= after_money < before_money:
+                    log.debug(f"普通刷新检测到经费减少({before_money}->{after_money})，判定刷新成功")
                     sleep(0.5)
                     return True
                 if attempt < max_attempts - 1:
@@ -427,7 +457,7 @@ class Shop:
                 keyword_refresh_count = self.max_keyword_refresh
 
             if normal_refresh_count < self.max_normal_refresh and my_remaining_money >= 200:
-                if _try_normal_refresh():
+                if _try_normal_refresh(my_remaining_money):
                     normal_refresh_count += 1
                     bought_system_counts.clear()
                     if retry() is False:

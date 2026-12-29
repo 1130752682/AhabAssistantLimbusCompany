@@ -10,6 +10,7 @@ from module.automation.input_handlers.simulator.mumu_control import MumuControl
 from tasks.mirror import in_shop
 from tasks.mirror.in_shop import (
     OWNED_GIFT_LIST_ROI_1440,
+    SHOP_REFRESH_DIFF_ROI_1440,
     SHOP_SHELF_ROI_1440,
     Shop,
     _has_frame_changed,
@@ -82,13 +83,22 @@ def test_shop_rois_exclude_right_edge_false_positives() -> None:
 
 
 def test_has_frame_changed_detects_static_vs_refreshed_shelf() -> None:
-    base = np.full((100, 100), 120, dtype=np.uint8)
-    almost_same = np.full((100, 100), 121, dtype=np.uint8)
-    refreshed = np.full((100, 100), 160, dtype=np.uint8)
+    base = np.full((540, 855), 120, dtype=np.uint8)
+    almost_same = np.full((540, 855), 121, dtype=np.uint8)
+    # 模拟仅局部饰品图标变化（占货架区 3% 像素，灰度变化 40，全局均值仅 1.2 < 1.5 但变化占比 3% >= 1.5%）
+    partial_card_refreshed = base.copy()
+    partial_card_refreshed[100:220, 100:220] = 160
 
     assert _has_frame_changed(base, almost_same) is False
-    assert _has_frame_changed(base, refreshed) is True
+    assert _has_frame_changed(base, partial_card_refreshed) is True
     assert _has_frame_changed(None, base) is True
+
+    diff_1080 = _scale_roi(SHOP_REFRESH_DIFF_ROI_1440, win_size=1080)
+    # 纯货架对比区不包含左半屏静态菜单（x1 > 800），且涵盖 4 列真实商品槽
+    assert diff_1080[0] > 800
+    for real_pt in [(970, 662), (1201, 431), (1431, 431), (1661, 431)]:
+        assert diff_1080[0] <= real_pt[0] <= diff_1080[2]
+        assert diff_1080[1] <= real_pt[1] <= diff_1080[3]
 
 
 def test_buy_gifts_clears_counts_after_refresh_and_separates_systems(monkeypatch) -> None:
@@ -223,7 +233,8 @@ def test_refresh_retries_when_first_click_swallowed(monkeypatch) -> None:
     monkeypatch.setattr(in_shop.cfg, "set_win_size", 1080)
 
     shop = Shop(_make_team_setting(second_system=False, max_keyword_refresh=1, max_normal_refresh=1))
-    moneys = iter([600, 400, 350])
+    # 金额序列：进店读钱 600 -> 关键词刷新后 400 -> 普通刷新第1次失败后复查钱仍400 -> 普通刷新第2次成功后继续循环读钱 350
+    moneys = iter([600, 400, 400, 350])
     monkeypatch.setattr(shop, "_get_cost", lambda: next(moneys, 0))
 
     shop.buy_gifts()
