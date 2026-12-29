@@ -47,6 +47,7 @@ class Automation(metaclass=SingletonMeta):
         self._screenshot_lock = threading.RLock()
         self._latest_screenshot = None
         self._latest_screenshot_monotonic = 0.0
+        self.last_interaction_monotonic = 0.0
         self._input_lock = threading.RLock()
         self._interaction_gate = threading.Event()
         self._interaction_gate.set()
@@ -55,6 +56,8 @@ class Automation(metaclass=SingletonMeta):
 
         self.img_cache = {}
         self._unavailable_feature_templates: set[str] = set()
+        self._screenshot_np_source = None
+        self._screenshot_np_array = None
         self.last_screenshot_time = 0
         self.last_click_time = 0
         self.model = "clam"
@@ -149,10 +152,16 @@ class Automation(metaclass=SingletonMeta):
                 with self._input_lock:
                     if gate_open and self._interaction_gate.is_set():
                         method = getattr(self.input_handler, method_name)
-                        return method(*args, **kwargs)
+                        result = method(*args, **kwargs)
+                        if method_name not in ("mouse_to_blank", "mouse_move"):
+                            self.last_interaction_monotonic = time.monotonic()
+                        return result
                     if not gate_open:
                         method = getattr(self.input_handler, method_name)
-                        return method(*args, **kwargs)
+                        result = method(*args, **kwargs)
+                        if method_name not in ("mouse_to_blank", "mouse_move"):
+                            self.last_interaction_monotonic = time.monotonic()
+                        return result
                     # gate_open 但等待输入锁期间门被关闭:重新等待
 
         return wrapper
@@ -253,6 +262,14 @@ class Automation(metaclass=SingletonMeta):
             return coordinates
         return False
 
+    def _get_screenshot_array(self) -> np.ndarray:
+        """同一帧内复用只读 ndarray，避免每次模板匹配重复将 PIL.Image 拷贝 2MB。"""
+        if self._screenshot_np_source is not self.screenshot or self._screenshot_np_array is None:
+            arr = np.asarray(self.screenshot)
+            self._screenshot_np_source = self.screenshot
+            self._screenshot_np_array = arr
+        return self._screenshot_np_array
+
     def calculate_click_position(self, coordinates, offset=True):
         """
         根据给定的坐标计算点击位置。
@@ -263,7 +280,7 @@ class Automation(metaclass=SingletonMeta):
         """
         # TODO:后续适配无需窗口设置模式
         x, y = coordinates
-        screenshot = np.array(self.screenshot)
+        screenshot = self._get_screenshot_array()
         if offset:
             x = max(0, min(screenshot.shape[1], x + random.randint(-10, 10)))
             y = max(0, min(screenshot.shape[0], y + random.randint(-10, 10)))
@@ -488,7 +505,7 @@ class Automation(metaclass=SingletonMeta):
                 template = ImageUtils.crop(template, bbox)
             if template is None:
                 raise ValueError("读取图片失败")
-            screenshot = np.array(self.screenshot)
+            screenshot = self._get_screenshot_array()
             crop_offset = (0, 0)
             if my_crop:
                 crop_offset = (int(round(my_crop[0])), int(round(my_crop[1])))
@@ -690,7 +707,7 @@ class Automation(metaclass=SingletonMeta):
 
             if self.screenshot is None:
                 return None
-            screenshot = np.array(self.screenshot)
+            screenshot = self._get_screenshot_array()
             if screenshot.size == 0 or screenshot.ndim < 2 or 0 in screenshot.shape[:2]:
                 return None
             if cfg.set_win_size < 1440:
@@ -735,6 +752,8 @@ class Automation(metaclass=SingletonMeta):
         """清除图片缓存"""
         self.img_cache.clear()
         self._unavailable_feature_templates.clear()
+        self._screenshot_np_source = None
+        self._screenshot_np_array = None
         gc.collect()  # 强制垃圾回收，清理内存
         log.debug("图片缓存已清除", stacklevel=2)
 
@@ -847,7 +866,9 @@ class Automation(metaclass=SingletonMeta):
                 log.debug(f"无法加载图片: {target}", stacklevel=additional_stack + 3)
                 return None
 
-            screenshot = np.array(self.screenshot)
+            if self.screenshot is None:
+                return None
+            screenshot = self._get_screenshot_array()
             if my_crop:
                 screenshot = ImageUtils.crop(screenshot, my_crop)
 

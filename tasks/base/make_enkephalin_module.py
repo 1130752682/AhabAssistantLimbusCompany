@@ -5,6 +5,7 @@ from module.config import cfg
 from module.decorator.decorator import begin_and_finish_time_log
 from module.logger import log
 
+from .back_init_menu import back_init_menu, close_home_event_popup
 from .retry import retry
 
 
@@ -94,6 +95,7 @@ def make_enkephalin_module(cancel=True, skip=True, *, task_name: str = "体力�
     popup_marker_threshold = 0.7
     open_panel_click_cooldown = 0.5
     last_open_panel_click_time = 0.0
+    consecutive_open_clicks = 0
 
     while True:
         now_time = time.time()
@@ -122,19 +124,17 @@ def make_enkephalin_module(cancel=True, skip=True, *, task_name: str = "体力�
             "home/drive_assets.png", model="normal"
         ):
             auto.click_element("base/update_close_assets.png")
-            from tasks.base.back_init_menu import back_init_menu
-
             back_init_menu()
             start_time = time.time()
+            consecutive_open_clicks = 0
             continue
         if auto.find_element("base/renew_confirm_assets.png", model="clam") and auto.find_element(
             "home/drive_assets.png", model="normal"
         ):
             auto.click_element("base/renew_confirm_assets.png")
-            from tasks.base.back_init_menu import back_init_menu
-
             back_init_menu()
             start_time = time.time()
+            consecutive_open_clicks = 0
             continue
         panel_visible = bool(
             auto.find_element("enkephalin/use_lunacy_assets.png", threshold=use_lunacy_threshold)
@@ -142,14 +142,20 @@ def make_enkephalin_module(cancel=True, skip=True, *, task_name: str = "体力�
             or auto.find_element("enkephalin/all_in_assets.png", threshold=all_in_threshold)
         )
         if not panel_visible:
+            # 跨日活动签到可能晚于返回主页出现；若连续点击体力框 >=3 次仍未打开面板，强制触发遮罩关闭兜底。
+            if close_home_event_popup(force_occluded=consecutive_open_clicks >= 3):
+                consecutive_open_clicks = 0
+                continue
             if now_time - last_open_panel_click_time >= open_panel_click_cooldown and auto.click_element(
                 "home/enkephalin_box_assets.png",
                 threshold=0.75,
                 offset=False,
             ):
                 last_open_panel_click_time = now_time
+                consecutive_open_clicks += 1
                 sleep(0.5)
             continue
+        consecutive_open_clicks = 0
         if auto.click_element(
             "enkephalin/all_in_assets.png",
             threshold=all_in_threshold,

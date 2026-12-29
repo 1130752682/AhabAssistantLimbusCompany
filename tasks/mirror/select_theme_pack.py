@@ -82,7 +82,7 @@ def select_theme_pack(hard_mode=False, floor=None, team_num=None, use_custom_the
             if all_theme_pack := auto.find_element(
                 "mirror/theme_pack/theme_pack_features.png",
                 find_type="image_with_multiple_targets",
-                take_screenshot=True,
+                take_screenshot=False,
             ):
                 if floor == 5 and cfg.skip_event_pack:
                     all_theme_pack.sort(key=lambda pos: (pos[0], pos[1]))

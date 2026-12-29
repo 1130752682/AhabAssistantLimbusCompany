@@ -14,6 +14,7 @@ class RetryMonitor:
 
     RETRY_TEMPLATE = "base/retry.png"
     TEMPLATE_PATHS = ("default/en", "default/zh_cn")
+    RETRY_ROI_RATIO = (0.35, 0.45, 0.78, 0.85)
 
     def __init__(
         self,
@@ -84,15 +85,29 @@ class RetryMonitor:
 
     def _find_retry_button(self, screenshot) -> tuple[int, int] | None:
         image = self._to_gray_array(screenshot)
+        h, w = image.shape[:2]
+        offset_x = 0
+        offset_y = 0
+        search_image = image
+        if w >= 300 and h >= 200:
+            x1 = round(w * self.RETRY_ROI_RATIO[0])
+            y1 = round(h * self.RETRY_ROI_RATIO[1])
+            x2 = round(w * self.RETRY_ROI_RATIO[2])
+            y2 = round(h * self.RETRY_ROI_RATIO[3])
+            search_image = image[y1:y2, x1:x2]
+            offset_x, offset_y = x1, y1
+
         best_center = None
         best_score = 0.9
         for template in self._templates:
-            match = ImageUtils.match_template(image, template, None, model="clam")
+            if template.shape[0] > search_image.shape[0] or template.shape[1] > search_image.shape[1]:
+                continue
+            match = ImageUtils.match_template(search_image, template, None, model="clam")
             if match is None:
                 continue
             center, score = match
             if score >= best_score:
-                best_center = center
+                best_center = (center[0] + offset_x, center[1] + offset_y)
                 best_score = score
         return best_center
 

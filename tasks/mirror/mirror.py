@@ -16,7 +16,7 @@ from module.my_error.my_error import (
 )
 from module.ocr import ocr
 from tasks import all_systems, observe_system, start_gift
-from tasks.base.back_init_menu import back_init_menu
+from tasks.base.back_init_menu import back_init_menu, close_home_event_popup
 from tasks.base.make_enkephalin_module import make_enkephalin_module
 from tasks.base.retry import retry
 from tasks.battle import battle
@@ -199,6 +199,8 @@ class Mirror:
                 auto.click_element("base/renew_confirm_assets.png")
                 back_init_menu()
                 continue
+            if close_home_event_popup():
+                continue
             # bug已修复，从这里进可能会进轨道线，先注释掉
             # if auto.click_element("mirror/road_to_mir/quick_start_assets.png"):
             #     continue
@@ -229,6 +231,7 @@ class Mirror:
 
         if auto.click_element("home/drive_assets.png") or auto.find_element("home/window_assets.png"):
             sleep(0.5)
+            close_home_event_popup()
             make_enkephalin_module()
 
         main_loop_count = self.LOOP_COUNT
@@ -286,7 +289,7 @@ class Mirror:
             if auto.find_element("mirror/theme_pack/feature_theme_pack_assets.png"):
                 new_floor = not theme_pack_active or preparing
                 if new_floor:
-                    sleep(2)  # 等待主题包页面加载完成再打开楼层设置
+                    sleep(1.0)  # 等待主题包页面加载完成再打开楼层设置
                     previous_floor = self.floor
                     self.floor = get_floor(self.floor, "mirror/theme_pack/theme_pack_setting_assets.png")
                     self.floor_detect_failed = self.floor == 0
@@ -336,16 +339,19 @@ class Mirror:
                     break
                 retry()
                 # 楼层未知且本层尚未识别失败才尝试；失败后不再重试，等进入新的层（卡包页）再识别。
+                floor_checked = False
                 if self.floor == 0 and not self.floor_detect_failed:
                     self.floor = get_floor(self.floor)
                     self.floor_detect_failed = self.floor == 0
                     self.mirror_map.refresh_floor(self.floor)
+                    floor_checked = True
 
                 if cfg.floor_3_exit and self.floor >= 4:
                     continue
 
-                while auto.take_screenshot() is None:
-                    continue
+                if floor_checked:
+                    while auto.take_screenshot() is None:
+                        continue
                 if auto.find_element("mirror/road_in_mir/legend_assets.png"):
                     _, elapsed = self._time_call(self.search_road)
                     self.find_road_total_time += elapsed
@@ -680,8 +686,10 @@ class Mirror:
             if auto.click_element("mirror/claim_reward/use_enkephalin_assets.png", threshold=0.75):  # 降低识别阈值
                 sleep(1)
                 continue
-            # 处理周年活动弹出的窗口
-            if auto.click_element("home/close_anniversary_event_assets.png"):
+            # 处理跨日/周年活动弹出的窗口
+            if auto.click_element("home/close_anniversary_event_assets.png") or close_home_event_popup(
+                allow_esc_fallback=False
+            ):
                 continue
             retry()
             main_loop_count -= 1
@@ -1252,8 +1260,10 @@ class Mirror:
             if retry() is False:
                 return False
 
-            # 如果在战斗中或回到镜牢路线图中，则跳出循环
+            # 如果在战斗中、进入配队界面或回到镜牢路线图中，则跳出循环
             if auto.find_element("battle/turn_assets.png"):
+                break
+            if auto.find_element("teams/identify_assets.png"):
                 break
             if auto.find_element("mirror/road_in_mir/legend_assets.png"):
                 break
@@ -1614,8 +1624,10 @@ class Mirror:
             if auto.click_element("mirror/claim_reward/use_enkephalin_assets.png", threshold=0.75):  # 降低识别阈值
                 sleep(1)
                 continue
-            # 处理周年活动弹出的窗口
-            if auto.click_element("home/close_anniversary_event_assets.png"):
+            # 处理跨日/周年活动弹出的窗口
+            if auto.click_element("home/close_anniversary_event_assets.png") or close_home_event_popup(
+                allow_esc_fallback=False
+            ):
                 continue
             retry()
             main_loop_count -= 1

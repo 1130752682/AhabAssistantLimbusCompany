@@ -147,7 +147,7 @@ class Battle:
                 log.info(f"小指良单通连续防御已执行，剩余 {defense_for_solo_state.remaining_turns} 回合")
                 if defense_for_solo_state.remaining_turns == 0:
                     log.info("本次镜牢的连续防御已完成，后续回合恢复普通战斗操作")
-            sleep(2)
+            sleep(1.0)
             if not auto.find_element("battle/pause_assets.png", take_screenshot=True):
                 auto.key_press("p")
                 sleep(0.5)
@@ -167,7 +167,7 @@ class Battle:
                 auto.key_press("p")
                 sleep(0.5)
                 auto.key_press("enter")
-            sleep(2)
+            sleep(0.8)
             if not auto.find_element("battle/pause_assets.png", take_screenshot=True):
                 auto.key_press("p")
                 sleep(0.5)
@@ -185,7 +185,7 @@ class Battle:
                     auto.click_element("battle/gear_right.png")
             else:
                 sleep(1)
-                if not auto.find_element("battle/pause_assets.png", threshold=0.75):
+                if not auto.find_element("battle/pause_assets.png", threshold=0.75, take_screenshot=True):
                     self.mouse_click_rate = True
                 else:
                     self.mouse_click_rate = False
@@ -274,7 +274,7 @@ class Battle:
 
             # 如果正在交战过程
             if auto.find_element("battle/pause_assets.png"):
-                sleep(2 * waiting)  # 战斗播片中增大间隔
+                sleep(min(2 * waiting, 2.5))  # 战斗播片中增大间隔但封顶，避免回合结束尾差过长
                 chance = self.INIT_CHANCE
                 first_turn = False
                 defense_for_solo_used_this_turn = False
@@ -668,11 +668,11 @@ class Battle:
 
             auto.mouse_to_blank()
 
-            sleep(0.5)
+            sleep(0.25)
 
             auto.key_press("enter")
 
-            sleep(1)
+            sleep(0.5)
             return True
         except Exception:
             return False
@@ -709,7 +709,7 @@ class Battle:
 
             auto.mouse_to_blank(move_back=move_back)
 
-            sleep(1)
+            sleep(0.5)
             return True
         except Exception:
             return False

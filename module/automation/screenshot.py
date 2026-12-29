@@ -1,6 +1,7 @@
 import time
 from ctypes import windll
 
+import cv2
 import pyautogui
 import pywintypes
 import win32gui
@@ -332,10 +333,10 @@ class ScreenShot:
 
         if MumuControl.connection_device is not None:
             image = MumuControl.connection_device.screenshot()
-            mumu_image = Image.fromarray(image)
-            if gray:
-                mumu_image = mumu_image.convert("L")
-            return mumu_image
+            if gray and image.ndim == 3:
+                gray_arr = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
+                return Image.fromarray(gray_arr)
+            return Image.fromarray(image)
         else:
             log.error("未连接到MuMu模拟器")
             raise ConnectionError("未连接到MuMu模拟器")

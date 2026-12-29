@@ -113,6 +113,12 @@ def deploy_to(built_dir: Path, target_dir: Path, *, launch: bool = False, stop_f
     shutil.copy2(ctl_script, target_dir / "aalc_ctl.py")
     (target_dir / "aalc-ctl.cmd").write_text(CMD_SHIM_CONTENT, encoding="ascii")
 
+    # 同步静态 RapidOCR 性能与防 OOM 配置文件（绝不触碰用户 config.yaml）
+    src_ocr_cfg = REPO_ROOT / "assets" / "config" / "default_rapidocr.yaml"
+    dst_ocr_cfg = target_dir / "assets" / "config" / "default_rapidocr.yaml"
+    if src_ocr_cfg.is_file() and dst_ocr_cfg.parent.is_dir():
+        shutil.copy2(src_ocr_cfg, dst_ocr_cfg)
+
     if _sha256(src_exe) != _sha256(dst_exe):
         raise RuntimeError("AALC.exe 校验和不匹配")
 

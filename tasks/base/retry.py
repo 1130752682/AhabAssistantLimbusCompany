@@ -14,8 +14,43 @@ from utils.utils import check_game_running
 
 _last_title_screen_tap_time = 0.0
 _last_simulator_alive_check_time = 0.0
+_SIMULATOR_ALIVE_CHECK_INTERVAL = 10.0
+_FRESH_SCREENSHOT_REUSE_SECONDS = 0.35
+_RETRY_BUTTON_ROI_RATIO = (0.35, 0.45, 0.78, 0.85)
+_TRY_AGAIN_ROI_RATIO = (0.15, 0.18, 0.85, 0.88)
 DEFAULT_TASK_STALL_TIMEOUT = 90
 MIN_TASK_STALL_TIMEOUT = 30
+
+
+def _find_in_roi(target: str, roi_ratio: tuple[float, float, float, float], threshold: float = 0.8):
+    """在按屏幕比例限定的 ROI 内查找无 assets 后缀的弹窗模板，并还原全屏坐标。"""
+    frame = auto.screenshot
+    if frame is None:
+        return None
+    width, height = frame.width, frame.height
+    if width < 300 or height < 200:
+        return auto.find_element(target, threshold=threshold)
+    x1 = round(width * roi_ratio[0])
+    y1 = round(height * roi_ratio[1])
+    x2 = round(width * roi_ratio[2])
+    y2 = round(height * roi_ratio[3])
+    pos = auto.find_element(target, threshold=threshold, my_crop=(x1, y1, x2, y2))
+    if not pos:
+        return None
+    return (pos[0] + x1, pos[1] + y1)
+
+
+def _can_reuse_fresh_screenshot() -> bool:
+    """判断当前帧是否刚刚截取且之后未发生输入操作，允许 retry 首轮零等待复用。"""
+    if auto.screenshot is None:
+        return False
+    shot_ts = getattr(auto, "_latest_screenshot_monotonic", 0.0)
+    if shot_ts <= 0.0:
+        return False
+    last_input_ts = getattr(auto, "last_interaction_monotonic", 0.0)
+    if last_input_ts > shot_ts:
+        return False
+    return (time.monotonic() - shot_ts) < _FRESH_SCREENSHOT_REUSE_SECONDS
 
 
 def ensure_simulator_game_started() -> bool:
@@ -25,7 +60,7 @@ def ensure_simulator_game_started() -> bool:
         return False
 
     now = time.time()
-    if now - _last_simulator_alive_check_time < 5:
+    if now - _last_simulator_alive_check_time < _SIMULATOR_ALIVE_CHECK_INTERVAL:
         return False
     _last_simulator_alive_check_time = now
 
@@ -155,15 +190,18 @@ def check_times(start_time, timeout=None, logs=True):
 def retry():
     """重试连接。
 
-    为保证稳定性，retry 内循环始终刷新截图，避免复用旧帧导致误判。
+    首轮在刚截取过新帧且未发生输入时直接复用，避免无意义叠加 screenshot_interval 等待；
+    一旦进入异常处理/重试后续循环，则始终刷新截图。
     """
     start_time = time.time()
     is_windows = not cfg.config.simulator
     if is_windows:
         saved_hwnd = screen.handle.hwnd
+    first_iter = True
     while True:
         if ensure_simulator_game_started():
             start_time = time.time()
+            first_iter = False
             continue
         if is_windows and screen.handle.hwnd != saved_hwnd:
             # 句柄发生变化则重置初始时间, 以免误判卡死
@@ -173,23 +211,23 @@ def retry():
             start_time = max(start_time, auto.get_restore_time())
         if check_times(start_time):
             return False
-        if auto.take_screenshot() is None:
+        reuse_frame = first_iter and _can_reuse_fresh_screenshot()
+        first_iter = False
+        if not reuse_frame and auto.take_screenshot() is None:
             continue
         if auto.find_element("base/connecting_assets.png"):
             continue
-        if position := auto.find_element("base/retry_countdown.png"):
+        if position := _find_in_roi("base/retry_countdown.png", _RETRY_BUTTON_ROI_RATIO):
             sleep(5)
             auto.mouse_click(position[0], position[1], times=3)
             continue
-        if auto.click_element("base/retry.png", threshold=0.9):
+        if retry_pos := _find_in_roi("base/retry.png", _RETRY_BUTTON_ROI_RATIO, threshold=0.9):
+            auto.mouse_action_with_pos(retry_pos)
             auto.mouse_to_blank()
             continue
-        if (
-            auto.find_element("base/retry_countdown.png")
-            or auto.find_element("base/retry.png")
-            or auto.find_element("base/try_again.png")
-        ):
-            auto.click_element("base/retry.png", threshold=0.9)
+        if _find_in_roi("base/try_again.png", _TRY_AGAIN_ROI_RATIO):
+            if retry_pos := _find_in_roi("base/retry.png", _RETRY_BUTTON_ROI_RATIO, threshold=0.8):
+                auto.mouse_action_with_pos(retry_pos)
             continue
         if auto.find_element("base/clear_all_caches_assets.png", model="clam"):
             if auto.click_element("base/update_confirm_assets.png"):

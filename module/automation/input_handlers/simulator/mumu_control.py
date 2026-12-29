@@ -23,7 +23,7 @@ from utils.utils import run_as_user
 
 from .. import AbstractInput
 from ..scroll_swipe import build_scroll_swipe_plan
-from . import insert_swipe
+from . import get_foreground_package, insert_swipe
 
 usual_key_code = {
     "q": 16,
@@ -1312,7 +1312,7 @@ class MumuControl(AbstractInput):
         """占位"""
         return 0, 0
 
-    def mouse_drag_link(self, position: list, drag_time=0.25, min_distance=10, move_back=False) -> None:
+    def mouse_drag_link(self, position: list, drag_time=0.15, min_distance=10, move_back=False) -> None:
         """鼠标从指定位置拖动到指定位置
         Args:
             x (int): 起始x坐标
@@ -1331,24 +1331,18 @@ class MumuControl(AbstractInput):
 
             p = pos
 
-        time.sleep(0.5)
+        time.sleep(0.2)
         self.up()
         time.sleep(0.050)
 
     def check_game_alive(self) -> bool:
-        """检查游戏是否存活
-        Returns:
-            bool: True表示游戏存活，False表示游戏未启动或已退出
-        """
-        package = self.get_current_package()
-        if package != self.game_package_name:
-            return False
-        return True
+        """检查游戏是否在模拟器前台。"""
+        return self.get_current_package() == self.game_package_name
 
-    def get_current_package(self):
+    def get_current_package(self) -> str:
         for _ in range(3):
             try:
-                current_package = self.device.app_current().package
+                current_package = get_foreground_package(self.device)
                 log.debug(f"当前应用包名: {current_package}")
                 return current_package
             except AdbError as e:

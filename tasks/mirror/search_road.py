@@ -68,11 +68,11 @@ class MirrorMap:
 
         if next_position := self._get_next_position(next_step):
             auto.mouse_click(next_position[0], next_position[1])
-            sleep(1.25)
+            sleep(0.85)
             if auto.click_element("mirror/road_in_mir/enter_assets.png", take_screenshot=True):
                 return True
         if auto.click_element("mirror/mybus_default_distance.png", take_screenshot=True):
-            sleep(1.25)
+            sleep(0.85)
             if auto.click_element("mirror/road_in_mir/enter_assets.png", take_screenshot=True):
                 return True
         return False
@@ -90,13 +90,14 @@ class MirrorMap:
             position = 1
         elif direction == "U":
             position = 2
-        for _ in range(3):
-            if bus_position := auto.find_element("mirror/mybus_default_distance.png", take_screenshot=True):
+        for attempt in range(3):
+            need_shot = attempt > 0 or auto.screenshot is None
+            if bus_position := auto.find_element("mirror/mybus_default_distance.png", take_screenshot=need_shot):
                 return [
                     bus_position[0] + three_roads[position][0],
                     bus_position[1] + three_roads[position][1],
                 ]
-            sleep(1)
+            sleep(0.8)
         return None
 
     def refresh_floor(self, floor, reset=False):

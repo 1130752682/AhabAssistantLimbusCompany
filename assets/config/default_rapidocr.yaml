@@ -2,13 +2,15 @@ Global:
     text_score: 0.5
 
     use_det: true
-    use_cls: true
+    # 游戏界面文字始终正向，关闭方向分类可省去一次模型推理并避免短数字被 180° 误翻
+    use_cls: false
     use_rec: true
 
     min_height: 30
     width_height_ratio: 8
     max_side_len: 1600 # 限制最大边长为1600px
-    min_side_len: 30
+    # 配合 Det.limit_type: max，保证极扁小框也有足够缩放不漏字
+    min_side_len: 96
 
     return_word_box: false
     return_single_char_box: false
@@ -78,8 +80,9 @@ Det:
     model_path: null
     model_dir: null
 
+    # rapidocr 3.4.1 的 max 模式按长边分档，避免局部细长框被按短边强行放大至数百万像素。
     limit_side_len: 736
-    limit_type: min
+    limit_type: max
     std: [ 0.5, 0.5, 0.5 ]
     mean: [ 0.5, 0.5, 0.5 ]
 
