@@ -220,6 +220,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_start.add_argument("--count", type=int, default=None, help="覆盖镜牢次数（0 为无限）")
 
     sub.add_parser("stop", help="安全停止正在运行的任务")
+    p_stop_after = sub.add_parser("stop-after-current", help="预约在当前镜牢打完结算后自动停止（支持 --cancel 撤销）")
+    p_stop_after.add_argument("--cancel", action="store_true", help="撤销已预约的本把后停止")
     sub.add_parser("pause", help="暂停当前运行中的任务（幂等）")
     sub.add_parser("resume", help="恢复暂停中的任务（幂等）")
 
@@ -311,6 +313,17 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command in ("stop", "pause", "resume"):
         code, payload, _ = _api_request(host, port, "POST", f"/{args.command}", body={})
+        _print_json(payload)
+        return 0 if code == 200 else 1
+
+    if args.command == "stop-after-current":
+        code, payload, _ = _api_request(
+            host,
+            port,
+            "POST",
+            "/stop-after-current",
+            body={"cancel": bool(args.cancel)},
+        )
         _print_json(payload)
         return 0 if code == 200 else 1
 

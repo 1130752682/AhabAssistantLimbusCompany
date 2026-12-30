@@ -231,6 +231,16 @@ def test_control_api_end_to_end_lifecycle_and_cli(monkeypatch, tmp_path: Path, c
         assert aalc_ctl.main(["--port", str(port), "resume"]) == 0
         assert json.loads(capsys.readouterr().out) == {"ok": True, "paused": False, "changed": True}
 
+        # 3.5 stop-after-current arm / status / cancel
+        assert aalc_ctl.main(["--port", str(port), "stop-after-current"]) == 0
+        sac_on = json.loads(capsys.readouterr().out)
+        assert sac_on["ok"] is True and sac_on["stop_after_current"] is True and sac_on["changed"] is True
+        assert aalc_ctl.main(["--port", str(port), "status", "--logs", "0"]) == 0
+        assert json.loads(capsys.readouterr().out)["stop_after_current"] is True
+        assert aalc_ctl.main(["--port", str(port), "stop-after-current", "--cancel"]) == 0
+        sac_off = json.loads(capsys.readouterr().out)
+        assert sac_off["ok"] is True and sac_off["stop_after_current"] is False and sac_off["changed"] is True
+
         # 4. config get masks sensitive CDK; config set rejects while running unless --force
         assert aalc_ctl.main(["--port", str(port), "config", "get", "mirror", "mirrorchyan_cdk"]) == 0
         cfg_out = json.loads(capsys.readouterr().out)

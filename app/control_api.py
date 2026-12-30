@@ -18,6 +18,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 from module.automation import auto
 from module.config import cfg
 from module.logger import log
+from tasks.base import script_task_scheme
 
 DEFAULT_CONTROL_HOST = "127.0.0.1"
 DEFAULT_CONTROL_PORT = 62334
@@ -275,6 +276,7 @@ class ControlService:
                 "uptime_sec": round(time.monotonic() - self.started_at, 2),
                 "running": running,
                 "paused": paused,
+                "stop_after_current": script_task_scheme.is_stop_after_current_requested() if running else False,
                 "button_text": button_text,
                 "pending_commands": pending,
                 "simulator": bool(cfg.get_value("simulator", False)),
@@ -347,12 +349,14 @@ class ControlService:
             if hasattr(left, "link_start_button") and hasattr(left.link_start_button, "get_text"):
                 button_text = str(left.link_start_button.get_text())
             if not running and button_text == "Link Start!":
+                script_task_scheme.cancel_stop_after_current()
                 return HTTPStatus.OK, {
                     "ok": True,
                     "stopped": False,
                     "already_stopped": True,
                     "running": False,
                 }
+            script_task_scheme.cancel_stop_after_current()
             left.start_and_stop_tasks()
             return HTTPStatus.OK, {
                 "ok": True,
@@ -362,6 +366,37 @@ class ControlService:
             }
 
         return self._dispatch(_do_stop)
+
+    def stop_after_current(self, body: dict[str, Any] | None = None) -> tuple[int, dict[str, Any]]:
+        payload = body or {}
+        cancel = bool(payload.get("cancel", False))
+
+        def _do_toggle() -> tuple[int, dict[str, Any]]:
+            running = self._is_running()
+            if cancel:
+                changed = script_task_scheme.cancel_stop_after_current()
+                return HTTPStatus.OK, {
+                    "ok": True,
+                    "stop_after_current": False,
+                    "changed": changed,
+                    "running": running,
+                }
+            if not running:
+                return HTTPStatus.CONFLICT, {
+                    "ok": False,
+                    "error": "not_running",
+                    "stop_after_current": False,
+                    "running": False,
+                }
+            changed = script_task_scheme.request_stop_after_current()
+            return HTTPStatus.OK, {
+                "ok": True,
+                "stop_after_current": True,
+                "changed": changed,
+                "running": True,
+            }
+
+        return self._dispatch(_do_toggle)
 
     def pause(self) -> tuple[int, dict[str, Any]]:
         def _do_pause() -> tuple[int, dict[str, Any]]:
@@ -635,6 +670,8 @@ class ControlApiServer:
                     self._send_result(*service.start(body))
                 elif route == "/stop":
                     self._send_result(*service.stop())
+                elif route == "/stop-after-current":
+                    self._send_result(*service.stop_after_current(body))
                 elif route == "/pause":
                     self._send_result(*service.pause())
                 elif route == "/resume":

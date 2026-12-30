@@ -1,4 +1,4 @@
-from time import sleep
+from time import monotonic, sleep
 
 from module.automation import auto
 from module.config import cfg
@@ -7,6 +7,9 @@ from module.logger import log
 
 from .back_init_menu import back_init_menu, close_home_event_popup
 from .retry import retry
+
+# 记录最近一次成功完成体力换饼的单调时间戳，用于按需跳过把间秒级重复调用
+_last_enkephalin_completed_at: float = 0.0
 
 
 def get_the_timing(return_time=False):
@@ -77,14 +80,24 @@ def get_current_enkephalin():
 
 
 @begin_and_finish_time_log(task_name="体力换饼", calculate_time=False)
-def make_enkephalin_module(cancel=True, skip=True, *, task_name: str = "体力换饼"):
+def make_enkephalin_module(cancel=True, skip=True, *, task_name: str = "体力换饼", min_interval: float = 0.0):
     """体力换饼的模块
     Args:
         cancel (bool): 是否点击取消按钮 (即关闭换体界面)
         skip (bool): 是否遵循设置跳过换体 (优先于cfg.skip_enkephalin)
+        min_interval (float): 距上次换饼成功小于该秒数时跳过重复执行（仅在 skip=True 时生效）
     """
+    global _last_enkephalin_completed_at
     if skip and cfg.skip_enkephalin:
         return
+    if (
+        skip
+        and min_interval > 0
+        and _last_enkephalin_completed_at > 0
+        and (monotonic() - _last_enkephalin_completed_at) < min_interval
+    ):
+        log.debug(f"距上次{task_name}完成不足 {min_interval:.0f}s，跳过重复执行")
+        return True
     import time
 
     start_time = time.time()
@@ -170,6 +183,7 @@ def make_enkephalin_module(cancel=True, skip=True, *, task_name: str = "体力�
                 return False
             if cancel:
                 auto.click_element("enkephalin/enkephalin_cancel_assets.png")
+            _last_enkephalin_completed_at = monotonic()
             return True
         elif panel_visible:
             # 如果可见换体界面但不可见全换按钮, 则说明上次操作未恢复初始界面
@@ -238,4 +252,6 @@ def lunacy_to_enkephalin(times=0):
         time += 1
     auto.click_element("enkephalin/enkephalin_cancel_assets.png")
     sleep(1)
+    global _last_enkephalin_completed_at
+    _last_enkephalin_completed_at = 0.0
     make_enkephalin_module(skip=False)

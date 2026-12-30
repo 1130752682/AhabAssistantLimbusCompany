@@ -159,13 +159,15 @@ class Shop:
             return points[:-complete] if complete > 0 else points
 
         def re_sort_points(points):
+            if not points:
+                return points
             commodity_every_line = 4
             coins_point = auto.find_element("mirror/shop/shop_coins_assets.png", take_screenshot=True)
             scale = cfg.set_win_size / 1440
-            if not coins_point or not points:
+            if not coins_point:
                 auto.mouse_click_blank(times=3)
                 coins_point = auto.find_element("mirror/shop/shop_coins_assets.png", take_screenshot=True)
-                if not coins_point or not points:
+                if not coins_point:
                     return points
             step = 300 * scale
             first_grid_x = coins_point[0] + 150 * scale
@@ -285,6 +287,51 @@ class Shop:
             log.warning("普通刷新多次未生效，放弃本层普通刷新")
             return False
 
+        def _buy_system_gifts(target_system: str) -> None:
+            system_gift = auto.find_element(
+                f"mirror/shop/enhance_gifts/shop_{target_system}.png",
+                find_type="image_with_multiple_targets",
+                threshold=0.85,
+                take_screenshot=True,
+                my_crop=shelf_roi,
+            )
+            system_gift = sort_points(system_gift, bought_system_counts.get(target_system, 0))
+            while system_gift:
+                gift = system_gift.pop(0)
+                auto.mouse_action_with_pos((gift[0], gift[1]), offset=True)
+                sleep(0.6)
+                while auto.take_screenshot() is None:
+                    continue
+                if target_system == "bleed" and not cfg.not_skip_whitegossypium:
+                    if auto.find_language_text("白棉花", ["white", "gossypium"], all_text=True):
+                        log.info("商店检测到白棉花，按配置跳过购买")
+                        auto.mouse_click_blank(times=2)
+                        sleep(0.4)
+                        continue
+                # 复用刚截取的最新帧点击购买；若弹窗展开偏慢未命中，再等 0.4s 补截一次兜底。
+                purchased = auto.click_element("mirror/shop/purchase_assets.png", take_screenshot=False)
+                if not purchased:
+                    sleep(0.4)
+                    purchased = auto.click_element("mirror/shop/purchase_assets.png", take_screenshot=True)
+                if purchased:
+                    sleep(0.6)
+                    confirmed = auto.click_element(
+                        "mirror/road_in_mir/ego_gift_get_confirm_assets.png",
+                        take_screenshot=True,
+                    )
+                    bought_system_counts[target_system] = bought_system_counts.get(target_system, 0) + 1
+                    system_gift = re_sort_points(system_gift)
+                    auto.mouse_click_blank(times=1 if confirmed else 3)
+                    continue
+                else:
+                    if auto.click_element(
+                        "mirror/road_in_mir/ego_gift_get_confirm_assets.png",
+                        take_screenshot=True,
+                    ):
+                        sleep(0.5)
+                    auto.mouse_click_blank(times=3)
+                    sleep(0.6)
+
         while True:
             # 自动截图
             if auto.take_screenshot() is None:
@@ -357,86 +404,11 @@ class Shop:
             ):
                 log.debug("开始购买本体系饰品")
                 # 购买体系饰品（限定货架 ROI，排除右侧非商品 UI 边缘误匹配）
-                system_gift = auto.find_element(
-                    f"mirror/shop/enhance_gifts/shop_{self.system}.png",
-                    find_type="image_with_multiple_targets",
-                    threshold=0.85,
-                    take_screenshot=True,
-                    my_crop=shelf_roi,
-                )
-                system_gift = sort_points(system_gift, bought_system_counts.get(self.system, 0))
-                while system_gift:
-                    gift = system_gift.pop(0)
-                    auto.mouse_action_with_pos((gift[0], gift[1]), offset=True)
-                    sleep(1)
-                    while auto.take_screenshot() is None:
-                        continue
-                    if self.system == "bleed" and not cfg.not_skip_whitegossypium:
-                        if auto.find_language_text("白棉花", ["white", "gossypium"], all_text=True):
-                            auto.mouse_click_blank(times=2)
-                        sleep(1)
-                    if auto.click_element("mirror/shop/purchase_assets.png", take_screenshot=True):
-                        sleep(1)
-                        auto.click_element(
-                            "mirror/road_in_mir/ego_gift_get_confirm_assets.png",
-                            take_screenshot=True,
-                        )
-                        bought_system_counts[self.system] = bought_system_counts.get(self.system, 0) + 1
-                        system_gift = re_sort_points(system_gift)
-                        auto.mouse_click_blank(times=3)
-                        continue
-                    else:
-                        if auto.click_element(
-                            "mirror/road_in_mir/ego_gift_get_confirm_assets.png",
-                            take_screenshot=True,
-                        ):
-                            sleep(0.5)
-                        auto.mouse_click_blank(times=3)
-                        sleep(1)
+                _buy_system_gifts(self.system)
 
             if self.second_system and self.second_system_action[1]:
                 if self.second_system_setting == 1 or (self.second_system_setting == 0 and self.fuse_IV is True):
-                    system_gift = auto.find_element(
-                        f"mirror/shop/enhance_gifts/shop_{self.second_system_select}.png",
-                        find_type="image_with_multiple_targets",
-                        threshold=0.85,
-                        take_screenshot=True,
-                        my_crop=shelf_roi,
-                    )
-                    system_gift = sort_points(
-                        system_gift,
-                        bought_system_counts.get(self.second_system_select, 0),
-                    )
-                    while system_gift:
-                        gift = system_gift.pop(0)
-                        auto.mouse_action_with_pos((gift[0], gift[1]), offset=True)
-                        sleep(1)
-                        while auto.take_screenshot() is None:
-                            continue
-                        if self.second_system_select == "bleed" and not cfg.not_skip_whitegossypium:
-                            if auto.find_language_text("白棉花", ["white", "gossypium"], all_text=True):
-                                auto.mouse_click_blank(times=2)
-                            sleep(1)
-                        if auto.click_element("mirror/shop/purchase_assets.png", take_screenshot=True):
-                            sleep(1)
-                            auto.click_element(
-                                "mirror/road_in_mir/ego_gift_get_confirm_assets.png",
-                                take_screenshot=True,
-                            )
-                            bought_system_counts[self.second_system_select] = (
-                                bought_system_counts.get(self.second_system_select, 0) + 1
-                            )
-                            system_gift = re_sort_points(system_gift)
-                            auto.mouse_click_blank(times=3)
-                            continue
-                        else:
-                            if auto.click_element(
-                                "mirror/road_in_mir/ego_gift_get_confirm_assets.png",
-                                take_screenshot=True,
-                            ):
-                                sleep(0.5)
-                            auto.mouse_click_blank(times=3)
-                            sleep(1)
+                    _buy_system_gifts(self.second_system_select)
 
             if retry() is False:
                 raise self.RestartGame()

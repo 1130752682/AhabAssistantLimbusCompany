@@ -318,10 +318,11 @@ class Mirror:
         # 本次运行的开始时间
         run_start_time = time.time()
 
-        if auto.click_element("home/drive_assets.png") or auto.find_element("home/window_assets.png"):
+        # 仅在主页时清理活动弹窗并按冷却换饼；切勿先点击 drive_assets 离开主页再换饼，避免在 Drive 页误触 ESC 兜底。
+        if auto.find_element("home/drive_assets.png") or auto.find_element("home/window_assets.png"):
             sleep(0.5)
             close_home_event_popup()
-            make_enkephalin_module()
+            make_enkephalin_module(min_interval=30.0)
 
         main_loop_count = self.LOOP_COUNT
         consecutive_unknown = 0
@@ -639,8 +640,10 @@ class Mirror:
                 continue
 
             # 防卡死：以连续未识别帧驱动快速自愈，同时保留累计循环预算兜底
+            # 前 2 帧纯轮询截屏（快速响应正常切屏/进战加载），第 3 帧起再点空白清浮层，避免每次切屏都被 0.5s 点击间隔拖慢一倍。
             stalled_or_non_progress = True
-            auto.mouse_click_blank()
+            if consecutive_unknown >= 2:
+                auto.mouse_click_blank()
             retry()
             main_loop_count -= 1
             consecutive_unknown += 1
@@ -1520,6 +1523,25 @@ class Mirror:
         self.event_total_time += event_elapsed_time
         self.event_times += 1
 
+    @staticmethod
+    def _inspect_gift_card_ocr(bbox, *, check_white_gossypium: bool, check_owned: bool) -> tuple[bool, bool]:
+        """单次 OCR 同时判定单张饰品卡是否为白棉花与是否已持有，避免同框重复跑两遍 RapidOCR。"""
+        if not check_white_gossypium and not check_owned:
+            return False, False
+        ocr_dict = auto._run_ocr_for_text(my_crop=bbox)
+        is_white = False
+        if check_white_gossypium:
+            is_white = bool(
+                auto.match_language_text_in_ocr(
+                    ocr_dict,
+                    "白棉花",
+                    ["white", "gossypium"],
+                    all_text=True,
+                )
+            )
+        is_owned = bool(auto.match_language_text_in_ocr(ocr_dict, "已持有", "Owned")) if check_owned else False
+        return is_white, is_owned
+
     def acquire_ego_gift(self, type: int = 1):
         my_scale = cfg.set_win_size / 1440
         auto.model = "clam"
@@ -1556,12 +1578,13 @@ class Mirror:
                             button[0] + 450 * my_scale,
                             button[1] + 350 * my_scale,
                         )
-                        if not cfg.not_skip_whitegossypium:
-                            ocr_result = auto.find_language_text("白棉花", ["white", "gossypium"], bbox)
-                            if isinstance(ocr_result, list):
-                                if len(ocr_result) >= 2:
-                                    continue
-                        is_owned = bool(auto.find_language_text("已持有", "Owned", bbox))
+                        is_white, is_owned = self._inspect_gift_card_ocr(
+                            bbox,
+                            check_white_gossypium=not cfg.not_skip_whitegossypium,
+                            check_owned=True,
+                        )
+                        if is_white:
+                            continue
                         gift_candidates.append((is_owned, button))
 
                     if gift_candidates:
@@ -1584,24 +1607,26 @@ class Mirror:
                             button[0] + 450 * my_scale,
                             button[1] + 350 * my_scale,
                         )
-                        if not cfg.not_skip_whitegossypium:
-                            ocr_result = auto.find_language_text("白棉花", ["white", "gossypium"], bbox)
-                            if isinstance(ocr_result, list):
-                                if len(ocr_result) >= 2:
-                                    time.sleep(1)
-                                    auto.click_element(
-                                        "mirror/road_in_mir/refuse_gift_assets.png",
-                                        take_screenshot=True,
-                                    )
-                                    sleep(1)
-                                    auto.click_element(
-                                        "mirror/road_in_mir/refuse_gift_confirm_assets.png",
-                                        take_screenshot=True,
-                                    )
-                                    time.sleep(2)
-                                    if retry() is False:
-                                        return False
-                                    return
+                        is_white, _ = self._inspect_gift_card_ocr(
+                            bbox,
+                            check_white_gossypium=not cfg.not_skip_whitegossypium,
+                            check_owned=False,
+                        )
+                        if is_white:
+                            time.sleep(1)
+                            auto.click_element(
+                                "mirror/road_in_mir/refuse_gift_assets.png",
+                                take_screenshot=True,
+                            )
+                            sleep(1)
+                            auto.click_element(
+                                "mirror/road_in_mir/refuse_gift_confirm_assets.png",
+                                take_screenshot=True,
+                            )
+                            time.sleep(2)
+                            if retry() is False:
+                                return False
+                            return
                         auto.mouse_click(button[0], button[1])
                         time.sleep(1)
                         auto.click_element(
@@ -1621,11 +1646,13 @@ class Mirror:
                             button[0] + 450 * my_scale,
                             button[1] + 350 * my_scale,
                         )
-                        if not cfg.not_skip_whitegossypium:
-                            ocr_result = auto.find_language_text("白棉花", ["white", "gossypium"], bbox)
-                            if ocr_result:
-                                continue
-                        is_owned = bool(auto.find_language_text("已持有", "Owned", bbox))
+                        is_white, is_owned = self._inspect_gift_card_ocr(
+                            bbox,
+                            check_white_gossypium=not cfg.not_skip_whitegossypium,
+                            check_owned=True,
+                        )
+                        if is_white:
+                            continue
                         gift_candidate = (is_owned, button)
                         if auto.find_element(
                             f"mirror/road_in_mir/acquire_ego_gift/{self.system}.png",

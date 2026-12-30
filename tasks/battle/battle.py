@@ -240,8 +240,16 @@ class Battle:
         while self.running:
             from tasks.base.retry import check_times
 
+            # 首帧若刚由上层截取且期间未发生输入（<=0.35s），直接复用避免白等一轮截图间隔。
+            can_reuse_entry_frame = False
+            if total_count == 0 and getattr(auto, "screenshot", None) is not None:
+                shot_ts = float(getattr(auto, "_latest_screenshot_monotonic", 0.0) or 0.0)
+                last_act_ts = float(getattr(auto, "last_interaction_monotonic", 0.0) or 0.0)
+                if shot_ts > 0 and (time.monotonic() - shot_ts) <= 0.35 and last_act_ts <= shot_ts:
+                    can_reuse_entry_frame = True
+
             # 自动截图
-            if auto.take_screenshot() is None:
+            if not can_reuse_entry_frame and auto.take_screenshot() is None:
                 continue
             if auto.get_restore_time() is not None:
                 start_time = max(start_time, auto.get_restore_time())

@@ -383,4 +383,57 @@ def test_second_system_bleed_checks_white_gossypium(monkeypatch) -> None:
     shop.buy_gifts()
 
     fake_auto.find_language_text.assert_called_once()
+    # 命中白棉花必须直接 continue 跳过，不得继续点击购买按钮
+    purchase_clicks = [c for c in fake_auto.click_element.call_args_list if c.args and c.args[0] == "mirror/shop/purchase_assets.png"]
+    assert purchase_clicks == []
+
+
+def test_buy_system_gifts_reuses_screenshot_and_falls_back_on_slow_popup(monkeypatch) -> None:
+    """买体系饰品优先复用刚截好的帧；若弹窗展开偏慢未命中，则补截一次兜底买下。"""
+    monkeypatch.setattr(in_shop, "sleep", lambda *_: None)
+    monkeypatch.setattr(in_shop, "retry", lambda: True)
+    monkeypatch.setattr(in_shop, "must_purchase", [])
+
+    fake_auto = MagicMock()
+    img = Image.fromarray(np.zeros((1080, 1920), dtype=np.uint8))
+    fake_auto.screenshot = img
+    fake_auto.take_screenshot.return_value = img
+
+    purchase_calls: list[bool] = []
+
+    def find_element(target, **_kw):
+        if target == "mirror/shop/enhance_gifts/shop_poise.png":
+            return [(1201, 431), (1431, 431)]
+        if target == "mirror/shop/shop_coins_assets.png":
+            return (826, 205)
+        return None
+
+    def click_element(target, **kw):
+        if target == "mirror/shop/purchase_assets.png":
+            take_shot = bool(kw.get("take_screenshot", False))
+            purchase_calls.append(take_shot)
+            # 第 1 件饰品首帧直接命中（take_screenshot=False）；第 2 件模拟弹窗慢半拍，首帧 False，兜底 take_screenshot=True 命中
+            if len(purchase_calls) == 1:
+                return True
+            return take_shot
+        if target == "mirror/road_in_mir/ego_gift_get_confirm_assets.png":
+            return True
+        return False
+
+    fake_auto.find_element.side_effect = find_element
+    fake_auto.click_element.side_effect = click_element
+
+    monkeypatch.setattr(in_shop, "auto", fake_auto)
+    monkeypatch.setattr(in_shop.cfg, "set_win_size", 1080)
+
+    shop = Shop(_make_team_setting(second_system=False, max_keyword_refresh=0, max_normal_refresh=0))
+    monkeypatch.setattr(shop, "_get_cost", lambda: 100)
+
+    shop.buy_gifts()
+
+    # 第 1 件直接 [False]，第 2 件首帧 [False] 未命中后兜底 [True]
+    assert purchase_calls == [False, False, True]
+    # 确认弹窗正常点掉后仅点 1 次空白，不再白点 3 次
+    assert [c.kwargs.get("times", 1) for c in fake_auto.mouse_click_blank.call_args_list] == [1, 1]
+
 

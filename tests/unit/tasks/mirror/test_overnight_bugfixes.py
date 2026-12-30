@@ -651,3 +651,262 @@ def test_b1_get_floor_retries_once_on_eaten_click_and_handles_late_open(monkeypa
     assert get_floor_mod.get_floor(1) == 2
     assert clicks.count((1814, 68)) == 1
     assert clicks[-1] == "blank"
+
+
+# ---------------------------------------------------------------------------
+# 稳定性二期优化：把间防重复换饼 & 不误点 Drive、单次 OCR 合并、过渡帧免盲点、进战首帧复用、本把结束软停
+# ---------------------------------------------------------------------------
+
+
+def test_enkephalin_min_interval_and_mirror_startup_no_drive_click(monkeypatch):
+    from tasks.base import make_enkephalin_module as enk_mod
+
+    monkeypatch.setattr(enk_mod, "sleep", lambda _: None)
+    monkeypatch.setattr(enk_mod, "retry", lambda: True)
+    monkeypatch.setattr(enk_mod, "close_home_event_popup", lambda **kw: False)
+    monkeypatch.setattr(enk_mod.cfg.config, "skip_enkephalin", False)
+
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(enk_mod, "monotonic", lambda: clock["t"])
+    enk_mod._last_enkephalin_completed_at = 0.0
+
+    take_calls = []
+    frame = Image.fromarray(np.zeros((10, 10), dtype=np.uint8))
+    fake_auto = SimpleNamespace(
+        screenshot=frame,
+        get_restore_time=lambda: None,
+        take_screenshot=lambda: take_calls.append(1) or frame,
+        mouse_to_blank=lambda: None,
+        find_element=lambda target, **kw: (500, 500) if target == "enkephalin/all_in_assets.png" else None,
+        click_element=lambda target, **kw: target
+        in ("enkephalin/all_in_assets.png", "enkephalin/enkephalin_confirm_assets.png", "enkephalin/enkephalin_cancel_assets.png"),
+    )
+    monkeypatch.setattr(enk_mod, "auto", fake_auto)
+
+    # 首次执行正常换饼
+    assert enk_mod.make_enkephalin_module(min_interval=30.0) is True
+    assert len(take_calls) >= 1
+
+    # 5 秒内再次以 min_interval=30s 调用应跳过（不截图、不点界面）
+    take_calls.clear()
+    clock["t"] += 5.0
+    assert enk_mod.make_enkephalin_module(min_interval=30.0) is True
+    assert take_calls == []
+
+    # skip=False（如狂气换体）即使在 30 秒内也必须照常执行
+    assert enk_mod.make_enkephalin_module(skip=False, min_interval=30.0) is True
+    assert len(take_calls) >= 1
+
+    # 超过 30 秒后恢复正常执行
+    take_calls.clear()
+    clock["t"] += 35.0
+    assert enk_mod.make_enkephalin_module(min_interval=30.0) is True
+    assert len(take_calls) >= 1
+
+    # 验证 Mirror.run() 开局只 find_element("home/drive_assets.png") 而不 click_element 离开主页
+    monkeypatch.setattr(mirror_mod, "sleep", lambda _: None)
+    monkeypatch.setattr(mirror_mod, "retry", lambda: True)
+    monkeypatch.setattr(mirror_mod, "close_home_event_popup", lambda **kw: False)
+    enk_kwargs = []
+    monkeypatch.setattr(mirror_mod, "make_enkephalin_module", lambda **kw: enk_kwargs.append(kw) or True)
+    monkeypatch.setattr(mirror_mod.ImageUtils, "load_image", lambda *a, **kw: np.zeros((10, 10), dtype=np.uint8))
+    monkeypatch.setattr(mirror_mod.ImageUtils, "get_bbox", lambda *a, **kw: (0, 0, 10, 10))
+
+    m = _make_mirror(monkeypatch, floor=0)
+    clicked_before_loop = []
+    in_loop = {"v": False}
+
+    def fake_take2():
+        in_loop["v"] = True
+        return frame
+
+    def fake_click2(target, **kw):
+        if not in_loop["v"]:
+            clicked_before_loop.append(target)
+        return target == "mirror/claim_reward/use_enkephalin_assets.png"
+
+    step = {"n": 0}
+
+    def fake_find2(target, **kw):
+        if not in_loop["v"]:
+            return (1485, 918) if target == "home/drive_assets.png" else None
+        step["n"] += 1
+        if step["n"] <= 3 and target == "mirror/claim_reward/use_enkephalin_assets.png":
+            return (1200, 800)
+        if step["n"] > 3 and target == "home/drive_assets.png":
+            return (1485, 918)
+        return None
+
+    fake_auto2 = SimpleNamespace(
+        model="clam",
+        screenshot=frame,
+        take_screenshot=fake_take2,
+        mouse_to_blank=lambda **kw: None,
+        mouse_click_blank=lambda **kw: None,
+        find_element=fake_find2,
+        click_element=fake_click2,
+        find_text_element=lambda *a, **kw: False,
+        find_language_text=lambda *a, **kw: False,
+    )
+    monkeypatch.setattr(mirror_mod, "auto", fake_auto2)
+    m.run()
+    assert clicked_before_loop == []
+    assert enk_kwargs == [{"min_interval": 30.0}]
+
+
+def test_acquire_ego_gift_merges_ocr_and_requires_full_white_gossypium(monkeypatch):
+    from module.automation.automation import Automation
+    from utils.path_manager import path_manager
+
+    monkeypatch.setattr(path_manager, "current_language", "en")
+    auto_stub = object.__new__(Automation)
+    ocr_calls = []
+
+    samples = [
+        {"White Gossypium": [10, 10], "Owned": [20, 20]},
+        {"White Feather": [10, 10], "Owned": [20, 20]},
+        {"Overused Whetstone": [10, 10]},
+    ]
+    sample_iter = iter(samples)
+    auto_stub._run_ocr_for_text = lambda my_crop=None, **kw: ocr_calls.append(my_crop) or next(sample_iter)
+    monkeypatch.setattr(mirror_mod, "auto", auto_stub)
+
+    # 1. 真白棉花 + 已持有 -> 单次 OCR 同时判出 (True, True)
+    assert mirror_mod.Mirror._inspect_gift_card_ocr((0, 0, 10, 10), check_white_gossypium=True, check_owned=True) == (
+        True,
+        True,
+    )
+    # 2. 仅含 "White" 不含 "Gossypium" -> 不得误判为白棉花！
+    assert mirror_mod.Mirror._inspect_gift_card_ocr((0, 0, 10, 10), check_white_gossypium=True, check_owned=True) == (
+        False,
+        True,
+    )
+    # 3. 普通未持有饰品 -> (False, False)
+    assert mirror_mod.Mirror._inspect_gift_card_ocr((0, 0, 10, 10), check_white_gossypium=True, check_owned=True) == (
+        False,
+        False,
+    )
+    # 3 张卡严格只跑 3 次 OCR（原本 6 次）
+    assert len(ocr_calls) == 3
+
+
+def test_mirror_transition_skips_blank_click_for_first_two_unknown_frames(monkeypatch):
+    monkeypatch.setattr(mirror_mod, "sleep", lambda _: None)
+    monkeypatch.setattr(mirror_mod, "retry", lambda: True)
+    monkeypatch.setattr(mirror_mod, "close_home_event_popup", lambda **kw: False)
+    monkeypatch.setattr(mirror_mod, "make_enkephalin_module", lambda **kw: True)
+    monkeypatch.setattr(mirror_mod.ImageUtils, "load_image", lambda *a, **kw: np.zeros((10, 10), dtype=np.uint8))
+    monkeypatch.setattr(mirror_mod.ImageUtils, "get_bbox", lambda *a, **kw: (0, 0, 10, 10))
+
+    m = _make_mirror(monkeypatch, floor=2)
+    state = {"frames": 0, "blank_frames": [], "claimed": False}
+
+    def fake_take():
+        state["frames"] += 1
+        return Image.fromarray(np.zeros((10, 10), dtype=np.uint8))
+
+    def fake_find(target, **kw):
+        # 前 4 帧未知过渡（第 1、2 帧不点空白，第 3、4 帧点空白），第 5 帧直接领奖退出
+        if state["frames"] == 5 and target == "mirror/claim_reward/use_enkephalin_assets.png":
+            return (1200, 800)
+        if state["frames"] >= 6 and not state["claimed"] and target == "mirror/claim_reward/use_enkephalin_assets.png":
+            return (1200, 800)
+        if state["claimed"] and target == "home/drive_assets.png":
+            return (1485, 918)
+        return None
+
+    def fake_click(target, **kw):
+        if state["frames"] >= 6 and target == "mirror/claim_reward/use_enkephalin_assets.png":
+            state["claimed"] = True
+            return True
+        return False
+
+    fake_auto = SimpleNamespace(
+        model="clam",
+        screenshot=Image.fromarray(np.zeros((10, 10), dtype=np.uint8)),
+        take_screenshot=fake_take,
+        mouse_to_blank=lambda **kw: None,
+        mouse_click_blank=lambda **kw: state["blank_frames"].append(state["frames"]),
+        key_press=lambda *a, **kw: None,
+        find_element=fake_find,
+        click_element=fake_click,
+        find_text_element=lambda *a, **kw: False,
+        find_language_text=lambda *a, **kw: False,
+    )
+    monkeypatch.setattr(mirror_mod, "auto", fake_auto)
+
+    assert m.run() is True
+    assert state["blank_frames"] == [3, 4]
+
+
+def test_battle_fight_reuses_fresh_entry_frame_once(monkeypatch):
+    import sys
+
+    battle_mod = sys.modules["tasks.battle.battle"]
+    monkeypatch.setattr(battle_mod, "sleep", lambda _: None)
+
+    take_calls = []
+    frame = Image.fromarray(np.zeros((10, 10), dtype=np.uint8))
+    now_mono = time.monotonic()
+
+    fake_auto = SimpleNamespace(
+        screenshot=frame,
+        _latest_screenshot_monotonic=now_mono,
+        last_interaction_monotonic=now_mono - 1.0,
+        get_restore_time=lambda: None,
+        take_screenshot=lambda: take_calls.append(1) or frame,
+        # 立即命中 legend_assets 结束战斗循环，验证首帧未触发多余 take_screenshot
+        find_element=lambda target, **kw: (1800, 120) if target == "mirror/road_in_mir/legend_assets.png" else None,
+    )
+    monkeypatch.setattr(battle_mod, "auto", fake_auto)
+
+    b = battle_mod.Battle()
+    assert b.fight() is False
+    assert take_calls == []
+
+
+def test_stop_after_current_ends_mirror_task_cleanly_after_current_run(monkeypatch):
+    from tasks.base import script_task_scheme as scheme
+
+    scheme.cancel_stop_after_current()
+    rotations = []
+    runs = []
+
+    team_setting = TeamSetting(team_number="2", team_system=4)
+    fake_cfg = SimpleNamespace(
+        set_mirror_count=5,
+        infinite_dungeons=True,
+        save_rewards=False,
+        hard_mirror=False,
+        auto_hard_mirror=False,
+        re_claim_rewards=False,
+        teams_active_queue=[1, 2],
+        config=SimpleNamespace(teams={"1": team_setting, "2": team_setting}),
+        get_value=lambda key, default=None: [True, True] if key == "teams_be_select" else default,
+        normalize_and_sync_team_state=lambda persist=False: None,
+        rotate_team_queue=lambda: rotations.append(1),
+    )
+    monkeypatch.setattr(scheme, "cfg", fake_cfg)
+    monkeypatch.setattr(
+        scheme,
+        "mediator",
+        SimpleNamespace(
+            mirror_signal=SimpleNamespace(emit=lambda *a: None),
+            mirror_bar_kill_signal=SimpleNamespace(emit=lambda: None),
+        ),
+    )
+
+    def fake_one_run(ts, num):
+        runs.append(num)
+        # 在第 1 把运行中途发出「本把结束后停止」预约
+        scheme.request_stop_after_current()
+        return True
+
+    monkeypatch.setattr(scheme, "onetime_mir_process", fake_one_run)
+
+    scheme.Mirror_task()
+
+    assert runs == [1]
+    assert rotations == [1]
+    assert scheme.is_stop_after_current_requested() is False
+

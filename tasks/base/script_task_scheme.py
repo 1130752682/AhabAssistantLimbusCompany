@@ -48,6 +48,32 @@ from tasks.teams.team_formation import select_battle_team
 from utils.path_manager import path_manager
 from utils.utils import calculate_the_teams, check_hard_mirror_time, get_day_of_week
 
+# 线程安全的「本把镜牢结束后自动停止」软停信号
+_stop_after_current_event = Event()
+
+
+def request_stop_after_current() -> bool:
+    """预约在当前镜牢结算完成后优雅结束任务，返回本次是否改变了状态。"""
+    changed = not _stop_after_current_event.is_set()
+    _stop_after_current_event.set()
+    if changed:
+        log.info("已预约「本把结束后自动停止」，当前镜牢结算完成后将安全结束任务")
+    return changed
+
+
+def cancel_stop_after_current() -> bool:
+    """取消「本把结束后自动停止」预约，返回本次是否改变了状态。"""
+    changed = _stop_after_current_event.is_set()
+    _stop_after_current_event.clear()
+    if changed:
+        log.info("已取消「本把结束后自动停止」预约")
+    return changed
+
+
+def is_stop_after_current_requested() -> bool:
+    """查询当前是否已预约在本把镜牢结束后自动停止。"""
+    return _stop_after_current_event.is_set()
+
 
 @begin_and_finish_time_log(task_name="一次经验本")
 # 一次经验本的过程
@@ -347,6 +373,10 @@ def Mirror_task():
             log.info(msg)
             if finish_times == 1 and cfg.re_claim_rewards:  # 完成第一次镜牢后重新领取奖励
                 to_get_reward()
+            if is_stop_after_current_requested():
+                log.info("收到「本把结束后自动停止」指令，当前镜牢已结算完成，结束后续镜牢任务")
+                _stop_after_current_event.clear()
+                break
 
     mediator.mirror_bar_kill_signal.emit()
     if cfg.re_claim_rewards and finish_times > 1:
@@ -354,6 +384,7 @@ def Mirror_task():
 
 
 def script_task() -> None | int:
+    _stop_after_current_event.clear()
     start_time = time()
     # 获取（启动）游戏对游戏窗口进行设置
     init_game()
@@ -474,10 +505,12 @@ class my_script_task(QThread):
             self.exception = e
             log.exception("脚本线程执行失败")
         finally:
+            _stop_after_current_event.clear()
             retry_monitor.stop()
             self.mutex.unlock()
 
     def terminate(self):
+        _stop_after_current_event.clear()
         retry_monitor.stop()
         super().terminate()
         # TerminateThread 不会释放被杀线程持有的 RLock,换新锁防止后续任务取锁永久阻塞
