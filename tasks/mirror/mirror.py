@@ -46,6 +46,14 @@ def to_log_with_time(msg, elapsed_time):
 
 
 class Mirror:
+    # 道中连续未识别帧阈值（单帧约 1.6~1.8s）：约 1 分钟触发回城自愈，避免空转 8~10 分钟
+    STALL_NORMAL_THRESHOLD = 15
+    STALL_ESC_PROBE_AT = 20
+    STALL_AGGRESSIVE_THRESHOLD = 28
+    STALL_RECOVER_THRESHOLD = 36
+    # Drive 界面连续点击仍未出现镜牢入口时，切回玻璃窗刷新折叠 UI
+    DRIVE_STUCK_CLICK_THRESHOLD = 2
+
     def __init__(self, team_setting: TeamSetting, team_num: int):
         team_setting = team_setting.model_copy(deep=True)  # 避免修改原始配置
         self.logger = log
@@ -139,10 +147,65 @@ class Mirror:
             if self.floor == 1:
                 self.hard_reward_eligible = True
 
+    def _extract_pass_coins(self) -> int | None:
+        """从已展开的镜牢领奖确认弹窗中 OCR 提取通行证经验数量。"""
+        coins_bbox = ImageUtils.get_bbox(ImageUtils.load_image("mirror/claim_reward/coins_bbox.png"))
+        for attempt in range(3):
+            if attempt > 0 and auto.take_screenshot() is None:
+                continue
+            if auto.screenshot is None:
+                continue
+            try:
+                sc = ImageUtils.crop(np.array(auto.screenshot), coins_bbox)
+                result = ocr.run(sc)
+                ocr_result = "".join(result.txts).lower()
+                if match := re.search(r"x\s*(\d+)", ocr_result):
+                    return int(match.group(1))
+            except Exception:
+                continue
+
+        scale = cfg.set_win_size / 1440
+        for attempt in range(2):
+            if attempt > 0 and auto.take_screenshot() is None:
+                continue
+            if auto.screenshot is None:
+                continue
+            try:
+                if coins_pos := auto.find_element("mirror/claim_reward/coins.png"):
+                    fallback_bbox = [
+                        coins_pos[0],
+                        coins_pos[1] - 40 * scale,
+                        coins_pos[0] + 100 * scale,
+                        coins_pos[1] + 40 * scale,
+                    ]
+                    sc = ImageUtils.crop(np.array(auto.screenshot), fallback_bbox)
+                    result = ocr.run(sc)
+                    ocr_result = "".join(result.txts).lower()
+                    if match := re.search(r"x\s*(\d+)", ocr_result):
+                        return int(match.group(1))
+            except Exception:
+                continue
+        return None
+
     def road_to_mir(self):
         loop_count = 30
+        drive_click_streak = 0
         auto.model = "clam"
         self.first_battle = True
+
+        def _consume_loop_budget() -> bool:
+            nonlocal loop_count
+            loop_count -= 1
+            if loop_count < 20:
+                auto.model = "normal"
+            if loop_count < 10:
+                auto.model = "aggressive"
+            if loop_count < 0:
+                log.error("无法进入镜牢,尝试回到初始界面")
+                back_init_menu()
+                return False
+            return True
+
         while True:
             # 自动截图
             if auto.take_screenshot() is None:
@@ -150,11 +213,14 @@ class Mirror:
             auto.mouse_to_blank()
             if retry() is False:
                 return False
-            if auto.find_element("home/first_prompt_assets.png", model="clam",threshold=0.9):
+            if auto.find_element("home/first_prompt_assets.png", model="clam", threshold=0.9):
+                drive_click_streak = 0
                 if back_button := auto.click_element("home/back_assets.png", model="normal"):
-                    auto.mouse_click(back_button[0],back_button[1])
+                    auto.mouse_click(back_button[0], back_button[1])
                 elif back_button := auto.click_element("home/back2_assets.png", model="normal"):
                     auto.mouse_click(back_button[0], back_button[1])
+                if not _consume_loop_budget():
+                    break
                 continue
             if auto.find_element("mirror/claim_reward/clear_assets.png"):
                 self.bequest_from_the_previous_game = True
@@ -179,33 +245,63 @@ class Mirror:
                 infinity_bbox[2] + 100,
                 infinity_bbox[3],
             )  # 临时修复措施，调整裁切大小
-            if not auto.find_text_element(["off", "ff","of"], infinity_bbox):
-                auto.click_element("mirror/road_to_mir/infinity_mirror_enter_assets.png",take_screenshot=True)
+            if not auto.find_text_element(["off", "ff", "of"], infinity_bbox):
+                auto.click_element("mirror/road_to_mir/infinity_mirror_enter_assets.png", take_screenshot=True)
             if auto.click_element("mirror/road_to_mir/enter_assets.png"):
+                drive_click_streak = 0
                 sleep(0.5)
+                if not _consume_loop_budget():
+                    break
                 continue
             if auto.click_element("home/mirror_dungeons_assets.png"):
+                drive_click_streak = 0
+                if not _consume_loop_budget():
+                    break
                 continue
             if auto.find_element("home/inferno_bus_assets.png") and not auto.find_element(
                 "home/mirror_dungeons_assets.png"
             ):
+                drive_click_streak = 0
                 sleep(1)
                 if not auto.find_element("home/mirror_dungeons_assets.png"):
                     auto.click_element("home/window_assets.png")
+                    if not _consume_loop_budget():
+                        break
                     continue
             if auto.find_element("base/renew_confirm_assets.png", model="clam") and auto.find_element(
                 "home/drive_assets.png", model="normal"
             ):
+                drive_click_streak = 0
                 auto.click_element("base/renew_confirm_assets.png")
                 back_init_menu()
+                if not _consume_loop_budget():
+                    break
                 continue
             if close_home_event_popup():
+                drive_click_streak = 0
+                if not _consume_loop_budget():
+                    break
                 continue
             # bug已修复，从这里进可能会进轨道线，先注释掉
             # if auto.click_element("mirror/road_to_mir/quick_start_assets.png"):
             #     continue
+            # Drive 页模式卡片偶发折叠叠压且新版 Inferno 地图不匹配旧模板；
+            # 连续点 Drive 仍未见镜牢入口时，先切回玻璃窗再重进 Drive 刷新 UI，并纳入 loop_count 防止死循环。
+            if drive_click_streak >= self.DRIVE_STUCK_CLICK_THRESHOLD and auto.find_element(
+                "home/drive_assets.png", model="normal"
+            ):
+                log.warning("连续点击 Drive 未出现镜牢入口，尝试切回玻璃窗刷新 Drive 界面")
+                drive_click_streak = 0
+                if auto.click_element("home/window_assets.png", model="normal"):
+                    sleep(0.8)
+                    if not _consume_loop_budget():
+                        break
+                    continue
             if auto.click_element("home/drive_assets.png", model="normal"):
+                drive_click_streak += 1
                 sleep(0.5)
+                if not _consume_loop_budget():
+                    break
                 continue
             if auto.find_element("mirror/road_to_mir/select_team_stars_assets.png"):
                 break
@@ -215,14 +311,7 @@ class Mirror:
             if auto.find_element("mirror/theme_pack/feature_theme_pack_assets.png"):
                 # 防止卡死在主题包页面
                 break
-            loop_count -= 1
-            if loop_count < 20:
-                auto.model = "normal"
-            if loop_count < 10:
-                auto.model = "aggressive"
-            if loop_count < 0:
-                log.error("无法进入镜牢,尝试回到初始界面")
-                back_init_menu()
+            if not _consume_loop_budget():
                 break
 
     def run(self):
@@ -235,6 +324,8 @@ class Mirror:
             make_enkephalin_module()
 
         main_loop_count = self.LOOP_COUNT
+        consecutive_unknown = 0
+        stalled_or_non_progress = False
         back_menu_count = 0
         theme_pack_active = False  # 同一卡包页选包重试时，不重复识别和重新计时。
         preparing = False  # 新镜牢的准备过程不计入某一层的耗时。
@@ -242,11 +333,14 @@ class Mirror:
         self.observe_bbox = ImageUtils.get_bbox(ImageUtils.load_image("mirror/road_to_mir/observe_ego_gift/observe_bbox.png"))
         # 未到达奖励页不会停止
         while True:
-            if main_loop_count >= 50:
-                auto.model = "clam"  # 防止函数内修改后未还原
             # 自动截图
             if auto.take_screenshot() is None:
                 continue
+            if not stalled_or_non_progress:
+                consecutive_unknown = 0
+            stalled_or_non_progress = False
+            if consecutive_unknown < self.STALL_NORMAL_THRESHOLD and main_loop_count >= 50:
+                auto.model = "clam"  # 防止函数内修改后未还原
 
             retry()
 
@@ -282,6 +376,7 @@ class Mirror:
 
             # 离开镜牢的设置页面
             if to_window_position := auto.find_element("mirror/road_in_mir/to_window_assets.png", threshold=0.75):
+                stalled_or_non_progress = True
                 auto.mouse_click(to_window_position[0] - 200 * cfg.set_win_size / 1440, to_window_position[1])
                 continue
 
@@ -359,12 +454,16 @@ class Mirror:
 
             # 进入节点
             if auto.click_element("mirror/road_in_mir/enter_assets.png"):
+                theme_pack_active = False
                 continue
 
             # 选择镜牢队伍
             if auto.find_element("mirror/road_to_mir/select_team_stars_assets.png"):
                 preparing = True
+                self.floor = 0
+                self.floor_detect_failed = False
                 self.current_floor_start_time = None
+                self.current_floor_time_complete = False
                 self.select_mirror_team()
                 continue
 
@@ -416,44 +515,52 @@ class Mirror:
             if auto.find_element("battle/more_information_assets.png") or auto.find_element(
                 "battle/in_mirror_assets.png"
             ):
+                theme_pack_active = False
                 self._fight()
                 continue
             elif battle.identify_keyword_turn and self.LOOP_COUNT - main_loop_count < 5:
                 if auto.find_element("battle/turn_assets.png") or auto.find_element("battle/in_mirror_assets.png"):
+                    theme_pack_active = False
                     self._fight()
                     continue
             else:
                 turn_bbox = ImageUtils.get_bbox(ImageUtils.load_image("battle/turn_assets.png"))
                 turn_ocr_result = auto.find_text_element("turn", turn_bbox)
                 if turn_ocr_result is not False:
+                    theme_pack_active = False
                     self._fight()
                     continue
             if auto.find_element("battle/win_rate_card.png") and auto.find_element("battle/gear_right.png"):
+                theme_pack_active = False
                 self._fight()
                 continue
 
             # 镜牢星光
-            if auto.find_element("mirror/road_to_mir/dreaming_star/coins_assets.png",model="normal"):
+            if auto.find_element("mirror/road_to_mir/dreaming_star/coins_assets.png", model="normal"):
                 preparing = True
                 self.current_floor_start_time = None
+                self.current_floor_time_complete = False
                 self.enter_mir_with_star()
                 continue
 
             # 如果遇到选择ego饰品的情况
             if auto.find_element("mirror/road_in_mir/acquire_ego_gift_card.png"):
+                theme_pack_active = False
                 self.acquire_ego_gift()
                 continue
             if (
-                main_loop_count < 50
+                (main_loop_count < 50 or consecutive_unknown >= 18)
                 and auto.find_element("mirror/road_in_mir/acquire_ego_gift_box_assets.png", model="clam")
                 and auto.find_element(
                     "mirror/road_in_mir/acquire_ego_gift_refuse_assets.png",
                     model="clam",
                 )
             ):
+                theme_pack_active = False
                 self.acquire_ego_gift(type=2)
                 continue
-            if main_loop_count < 30 and auto.find_language_text("拒绝饰品", "refuse"):
+            if (main_loop_count < 30 or consecutive_unknown >= 25) and auto.find_language_text("拒绝饰品", "refuse"):
+                theme_pack_active = False
                 self.acquire_ego_gift(type=2)
                 continue
 
@@ -463,17 +570,20 @@ class Mirror:
 
             # 遇到事件
             if auto.click_element("event/skip_assets.png", times=6):
+                theme_pack_active = False
                 self.event_handling()
                 continue
 
             # 商店事件
             if auto.find_element("mirror/shop/shop_coins_assets.png"):
+                theme_pack_active = False
                 _, elapsed = self._time_call(self.in_shop)
                 self.shop_total_time += elapsed
                 continue
 
             # 选择奖励卡
             if auto.find_element("mirror/road_in_mir/select_encounter_reward_card_assets.png"):
+                theme_pack_active = False
                 if self.reward_cards:
                     get_reward_card(self.reward_cards_select)
                 else:
@@ -498,13 +608,20 @@ class Mirror:
             ):
                 preparing = True
                 self.current_floor_start_time = None
+                self.current_floor_time_complete = False
                 self.select_init_ego_gift()
                 continue
 
-            if auto.find_element("mirror/road_to_mir/observe_ego_gift/bleed.png",my_crop=self.observe_bbox) or auto.find_element(
-                    "mirror/road_to_mir/observe_ego_gift/burn.png",my_crop=self.observe_bbox):
+            # 观测饰品仅在新局准备期（floor == 0 或 preparing）出现，且需同时命中出血与烧伤标签，
+            # 防止 1~5 层道中因烧伤图标误匹配而误触选饰品并清空当前楼层计时。
+            if (
+                (self.floor == 0 or preparing)
+                and auto.find_element("mirror/road_to_mir/observe_ego_gift/bleed.png", my_crop=self.observe_bbox)
+                and auto.find_element("mirror/road_to_mir/observe_ego_gift/burn.png", my_crop=self.observe_bbox)
+            ):
                 preparing = True
                 self.current_floor_start_time = None
+                self.current_floor_time_complete = False
                 self.select_observe_ego_gift()
                 continue
 
@@ -514,32 +631,48 @@ class Mirror:
                 continue
 
             if auto.find_element("home/first_prompt_assets.png", model="clam", threshold=0.9):
+                stalled_or_non_progress = True
                 if back_button := auto.click_element("home/back_assets.png", model="normal"):
                     auto.mouse_click(back_button[0], back_button[1])
                 elif back_button := auto.click_element("home/back2_assets.png", model="normal"):
                     auto.mouse_click(back_button[0], back_button[1])
                 continue
 
-            # 防卡死
+            # 防卡死：以连续未识别帧驱动快速自愈，同时保留累计循环预算兜底
+            stalled_or_non_progress = True
             auto.mouse_click_blank()
             retry()
             main_loop_count -= 1
-            if main_loop_count % 10 == 0:
-                log.debug(f"镜牢道中识别次数剩余{main_loop_count}次")
-            if main_loop_count < 75:
+            consecutive_unknown += 1
+            if consecutive_unknown % 5 == 0:
+                log.debug(
+                    f"镜牢道中连续未识别 {consecutive_unknown}/{self.STALL_RECOVER_THRESHOLD} 次"
+                    f"（累计剩余 {main_loop_count} 次）"
+                )
+            if consecutive_unknown == self.STALL_ESC_PROBE_AT:
+                log.debug("镜牢道中持续未识别，尝试发送 ESC 清理可能遮挡的浮层")
+                auto.key_press("esc")
+            if consecutive_unknown >= self.STALL_AGGRESSIVE_THRESHOLD or main_loop_count < 15:
+                auto.model = "aggressive"
+                auto.mouse_to_blank(move_back=False)
+                if consecutive_unknown == self.STALL_AGGRESSIVE_THRESHOLD:
+                    log.debug("识别模式切换到激进模式，警告，道中识别可能会出错")
+            elif consecutive_unknown >= self.STALL_NORMAL_THRESHOLD or main_loop_count < 75:
                 auto.model = "normal"
                 auto.mouse_to_blank(move_back=False)
-                log.debug("识别模式切换到正常模式")
-            if main_loop_count < 15:
-                auto.model = "aggressive"
-                log.debug("识别模式切换到激进模式，警告，道中识别可能会出错")
-            if main_loop_count < 0:
+                if consecutive_unknown == self.STALL_NORMAL_THRESHOLD:
+                    log.debug("识别模式切换到正常模式")
+            if consecutive_unknown >= self.STALL_RECOVER_THRESHOLD or main_loop_count < 0:
                 if back_menu_count > 5:
                     raise backMainWinError("镜牢道中出错,请手动操作重试")
-                log.error("镜牢道中识别失败次数达到最大值,正在返回主界面")
+                log.error(
+                    f"镜牢道中识别失败次数达到上限(连续{consecutive_unknown}次, 累计剩余{main_loop_count}次),正在返回主界面"
+                )
                 back_init_menu()
                 back_menu_count += 1
-                main_loop_count = 250
+                main_loop_count = self.LOOP_COUNT
+                consecutive_unknown = 0
+                stalled_or_non_progress = False
 
         msg = "开始进行镜牢奖励领取"
         log.info(msg)
@@ -550,6 +683,7 @@ class Mirror:
         main_loop_count = 20
         auto.model = "clam"
         failed = None
+        reward_claimed = False
         while not self.bequest_from_the_previous_game:
             # 自动截图
             if auto.take_screenshot() is None:
@@ -557,23 +691,32 @@ class Mirror:
                 continue
             if auto.find_element("base/waiting_assets.png") or auto.find_element("base/waiting_2_assets.png"):
                 continue
-            if (
-                not auto.find_element("mirror/claim_reward/complete_mirror_100%_assets.png")
-                and failed is None
-                and cfg.floor_3_exit is False
-            ):
-                failed = True
-            if auto.find_element("mirror/claim_reward/complete_mirror_100%_assets.png") or auto.find_element(
-                "mirror/claim_reward/clear_assets.png"
-            ):
+            has_complete_100 = bool(
+                auto.find_element("mirror/claim_reward/complete_mirror_100%_assets.png")
+                or auto.find_element("mirror/claim_reward/clear_assets.png")
+            )
+            has_claim_dialog = bool(
+                auto.find_element("mirror/claim_reward/use_enkephalin_assets.png", threshold=0.75)
+                or auto.find_element("mirror/claim_reward/claim_rewards_confirm_assets.png", threshold=0.75, model="clam")
+                or auto.find_element("mirror/claim_reward/rewards_acquired_assets.png")
+            )
+            if has_complete_100:
                 failed = False
                 log.debug("镜牢完成度100%，能够正常领取奖励")
+            elif (
+                not has_claim_dialog
+                and failed is None
+                and cfg.floor_3_exit is False
+                and auto.find_element("mirror/claim_reward/claim_rewards_assets.png")
+            ):
+                failed = True
             # 如果回到主界面，退出循环
             if auto.find_element("home/drive_assets.png"):
                 break
             if auto.click_element("battle/battle_finish_confirm_assets.png"):
                 continue
             if auto.click_element("mirror/claim_reward/rewards_acquired_assets.png"):
+                reward_claimed = True
                 continue
             if auto.click_element(
                 "mirror/claim_reward/claim_rewards_confirm_assets.png",
@@ -581,6 +724,7 @@ class Mirror:
                 model="clam",
                 take_screenshot=True,
             ):
+                reward_claimed = True
                 continue
             if failed:
                 auto.mouse_click_blank()
@@ -605,20 +749,40 @@ class Mirror:
                     )
                     if pos:
                         auto.mouse_click(pos[0] - 300 * (cfg.set_win_size / 1440), pos[1])
+                        reward_claimed = True
                         sleep(1)
                     continue
                 elif auto.click_element("mirror/claim_reward/claim_rewards_assets.png"):
                     sleep(1)
+                    use_enkephalin_pos = auto.find_element(
+                        "mirror/claim_reward/use_enkephalin_assets.png",
+                        threshold=0.75,
+                        take_screenshot=True,
+                    )
+                    if not use_enkephalin_pos:
+                        sleep(0.5)
+                        use_enkephalin_pos = auto.find_element(
+                            "mirror/claim_reward/use_enkephalin_assets.png",
+                            threshold=0.75,
+                            take_screenshot=True,
+                        )
+                    if not use_enkephalin_pos:
+                        log.debug("领奖确认弹窗尚未展开，跳过本轮经验 OCR 等待重试")
+                        retry()
+                        continue
+
+                    need_fresh_shot = False
                     if cfg.no_weekly_bonuses:
                         bonuses = auto.find_element(
                             "mirror/claim_reward/weekly_bonuses.png",
                             find_type="image_with_multiple_targets",
-                            take_screenshot=True,
+                            take_screenshot=False,
                         )
                         if len(bonuses) >= 1:
                             for _ in range(len(bonuses)):
                                 position = bonuses.pop(-1)
                                 auto.mouse_click(position[0], position[1])
+                            need_fresh_shot = True
                     if cfg.hard_mirror_single_bonuses:
                         log.debug("开启了困牢单次领取奖励，如果存在多次奖励，则将单次领取")
                         sleep(1)
@@ -632,44 +796,11 @@ class Mirror:
                             for _ in range(len(bonuses) - 1):
                                 position = bonuses.pop(-1)
                                 auto.mouse_click(position[0], position[1])
+                            need_fresh_shot = True
 
-                    auto.take_screenshot()
-                    coins_bbox = ImageUtils.get_bbox(ImageUtils.load_image("mirror/claim_reward/coins_bbox.png"))
-                    for _ in range(5):
-                        try:
-                            sc = ImageUtils.crop(np.array(auto.screenshot), coins_bbox)
-                            result = ocr.run(sc)
-                            ocr_result = [result.txts[i] for i in range(len(result.txts))]
-                            ocr_result = "".join(ocr_result)
-                            ocr_result = ocr_result.lower()
-                            if "x" in ocr_result:
-                                ocr_result = ocr_result.split("x")
-                                self.pass_coins = int(ocr_result[-1])
-                                break
-                        except:
-                            continue
-                    if self.pass_coins is None:
-                        for _ in range(5):
-                            try:
-                                scale = cfg.set_win_size / 1440
-                                if coins_pos := auto.find_element("mirror/claim_reward/coins.png"):
-                                    coins_bbox = [
-                                        coins_pos[0],
-                                        coins_pos[1] - 40 * scale,
-                                        coins_pos[0] + 100 * scale,
-                                        coins_pos[1] + 40 * scale,
-                                    ]
-                                    sc = ImageUtils.crop(np.array(auto.screenshot), coins_bbox)
-                                    result = ocr.run(sc)
-                                    ocr_result = [result.txts[i] for i in range(len(result.txts))]
-                                    ocr_result = "".join(ocr_result)
-                                    ocr_result = ocr_result.lower()
-                                    if "x" in ocr_result:
-                                        ocr_result = ocr_result.split("x")
-                                        self.pass_coins = int(ocr_result[-1])
-                                        break
-                            except:
-                                continue
+                    if need_fresh_shot or auto.screenshot is None:
+                        auto.take_screenshot()
+                    self.pass_coins = self._extract_pass_coins()
                     if self.pass_coins:
                         msg = f"本次镜牢领取{self.pass_coins}个通行证经验"
                         log.info(msg)
@@ -678,12 +809,15 @@ class Mirror:
                         log.warning(msg)
                     if auto.click_element(
                         "mirror/claim_reward/use_enkephalin_assets.png",
-                        take_screenshot=True,
+                        threshold=0.75,
+                        take_screenshot=need_fresh_shot,
                     ):
+                        reward_claimed = True
                         sleep(1)
                     retry()
                     continue
             if auto.click_element("mirror/claim_reward/use_enkephalin_assets.png", threshold=0.75):  # 降低识别阈值
+                reward_claimed = True
                 sleep(1)
                 continue
             # 处理跨日/周年活动弹出的窗口
@@ -705,7 +839,7 @@ class Mirror:
             if main_loop_count < 0:
                 raise cannotOperateGameError("镜牢奖励领取出错,请手动操作重试")
 
-        if failed:
+        if failed or (not self.bequest_from_the_previous_game and not reward_claimed):
             return False
         # 计时结束
         end_time = time.time()
@@ -766,6 +900,7 @@ class Mirror:
         # 从领奖页中途启动时，同样输出启动后这一段不完整的耗时。
         if self.current_floor_start_time is None:
             self.current_floor_start_time = run_start_time
+            self.current_floor_time_complete = False
         self._log_floor_time(end_time, self.floor)
 
         # 输出战斗总时间
@@ -927,8 +1062,10 @@ class Mirror:
             if not self.observe_ego_gift or len(self.observe_ego_gift_selected)==0:
                 auto.click_element("mirror/road_to_mir/activate_gift_search_on_assets.png")
             # 如果已经进入观测饰品页面,则跳过初始EGO选择
-            if auto.find_element("mirror/theme_pack/feature_theme_pack_assets.png") or auto.find_element("mirror/road_to_mir/observe_ego_gift/bleed.png",my_crop=self.observe_bbox) or auto.find_element(
-                    "mirror/road_to_mir/observe_ego_gift/burn.png",my_crop=self.observe_bbox):
+            if auto.find_element("mirror/theme_pack/feature_theme_pack_assets.png") or (
+                auto.find_element("mirror/road_to_mir/observe_ego_gift/bleed.png", my_crop=self.observe_bbox)
+                and auto.find_element("mirror/road_to_mir/observe_ego_gift/burn.png", my_crop=self.observe_bbox)
+            ):
                 break
 
             if (team_system == "slash" or team_system == "pierce" or team_system == "blunt") and scroll == False:

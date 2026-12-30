@@ -746,21 +746,32 @@ class FarmingInterfaceLeft(QWidget):
             log.info(msg)
             ui_log_dispatcher.clear()
             # 启动脚本线程
-            self.my_script = my_script_task()
+            script = my_script_task()
+            self.my_script = script
             # 设置脚本线程为守护(当程序被关闭，一起停止)
-            self.my_script.daemon = True
-            self.my_script.finished.connect(mediator.script_finished.emit)
-            self.my_script.start()
+            script.daemon = True
+            script.finished.connect(lambda finished_script=script: self._handle_script_thread_finished(finished_script))
+            script.start()
         except Exception as e:
             log.error(f"启动脚本失败: {e}")
+            self.my_script = None
             self.link_start_button.set_text("Link Start!")
             self._enable_setting(self.parent())
             self.reset_pause_resume_button()
 
+    def _handle_script_thread_finished(self, finished_script):
+        # 手动停止或已启动新线程后，忽略旧线程延迟送达的 finished 信号，避免误刷 UI 与重复结算进度条。
+        if finished_script is not self.my_script:
+            return
+        self.my_script = None
+        mediator.script_finished.emit()
+
     def stop_script(self):
-        if self.my_script and self.my_script.isRunning():
+        script = self.my_script
+        self.my_script = None
+        if script and script.isRunning():
             log.debug("正在终止脚本线程...")
-            self.my_script.terminate()  # 终止线程
+            script.terminate()  # 终止线程
 
     def my_stop_shortcut(self):
         current_text = self.link_start_button.get_text()
