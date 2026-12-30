@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import psutil
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_TARGET_DIR = Path(r"E:\tools\AALC")
 
@@ -81,6 +83,27 @@ def build_dist(*, skip_tests: bool = False) -> Path:
     return built_dir
 
 
+def _terminate_locked_internal_processes(internal_dir: Path) -> None:
+    """仅终止可执行路径位于目标 _internal 目录内的残留子进程（如 adbutils 自带 adb.exe），绝不动 MuMu 的 adb。"""
+    prefix = str(internal_dir.resolve()).lower().rstrip("\\") + "\\"
+    victims: list[psutil.Process] = []
+    for proc in psutil.process_iter(["pid", "name", "exe"]):
+        try:
+            exe = proc.info.get("exe")
+            if exe and str(Path(exe).resolve()).lower().startswith(prefix):
+                proc.terminate()
+                victims.append(proc)
+        except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+            continue
+    if victims:
+        _, alive = psutil.wait_procs(victims, timeout=5)
+        for proc in alive:
+            try:
+                proc.kill()
+            except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+                continue
+
+
 def deploy_to(built_dir: Path, target_dir: Path, *, launch: bool = False, stop_first: bool = True) -> None:
     ctl_script = REPO_ROOT / "scripts" / "aalc_ctl.py"
     if stop_first:
@@ -107,6 +130,7 @@ def deploy_to(built_dir: Path, target_dir: Path, *, launch: bool = False, stop_f
 
     shutil.copy2(src_exe, dst_exe)
     if dst_internal.exists():
+        _terminate_locked_internal_processes(dst_internal)
         shutil.rmtree(dst_internal)
     shutil.copytree(src_internal, dst_internal)
 
